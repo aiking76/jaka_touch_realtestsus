@@ -1,0 +1,19 @@
+[Ll]ibrary/
+[Tt]emp/
+[Oo]bj/
+[Bb]uild*/
+UserSettings/
+.vs/
+__pycache__/
+*.py[cod]
+*.csproj
+*.sln
+*.dll
+*.dll.meta
+*.writing
+JAZK Zu7/Logs/
+JAZK Zu7/TouchMeasurements/
+JAZK Zu7/Trajectories/
+Fluent Simulation/Tools/Zu7Bridge/Logs/*
+!Fluent Simulation/Tools/Zu7Bridge/Logs/20261229_184501_align_15328.csv
+!Fluent Simulation/Tools/Zu7Bridge/Logs/20261229_185800_align_19336.csv

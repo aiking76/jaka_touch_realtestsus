@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jakapak"
+version = "0.1.0"
+description = "JAKA Zu 系列机械臂的轻量 Python 封装（基于 jkrc SDK）"
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = [
+    "numpy",
+]
+
+# 注意: jkrc 是 JAKA 官方 SDK 的厂商二进制（jkrc.pyd），不通过 PyPI 分发，
+# 也不随本仓库提交，请自行从 JAKA 官方渠道获取并按文档安装。
+
+[tool.setuptools.packages.find]
+include = ["jakapak*"]

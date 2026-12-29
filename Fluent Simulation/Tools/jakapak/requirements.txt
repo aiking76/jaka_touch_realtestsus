@@ -1,0 +1,5 @@
+# jakapak 运行依赖
+numpy
+
+# 真机控制需要 JAKA 官方 SDK (jkrc)，请自行安装，不随仓库分发
+# 离线 dry_run 模式不需要 jkrc

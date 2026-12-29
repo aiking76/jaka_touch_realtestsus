@@ -1,0 +1,166 @@
+using System;
+using System.Globalization;
+using UnityEngine;
+
+public sealed partial class Zu7TouchPreview
+{
+    private long followSession;
+    private int followSequence, clutch;
+    private bool pipeReady, clutchReady, engaged;
+    private double followStarted, followTick, lastFollowSend;
+    private Vector3 followHand, followAnchor, followGoal, liveTcp;
+
+    private static bool FollowKey() => Input.GetKeyDown(KeyCode.F4) &&
+            !Input.GetKey(KeyCode.LeftAlt) && !Input.GetKey(KeyCode.RightAlt) &&
+            !Input.GetKey(KeyCode.LeftControl) && !Input.GetKey(KeyCode.RightControl) &&
+            !Input.GetKey(KeyCode.LeftShift) && !Input.GetKey(KeyCode.RightShift);
+
+    private void BeginFollow(bool fromAlignment=false)
+    {
+        if (!device.Connected || !Application.isFocused || !trackTip || !ValidMapping() ||
+            !robotBase || !flange || settingsChanged ||
+            (fromAlignment ? !holdingEnabled || !mirror || !mirror.enabled || mirror.Stale ||
+                alignmentSocket==null || mirror.SessionId!=alignmentSession :
+                helper!=null || GetComponent<Zu7PoseReceiver>()!=null) ||
+            following || aligning || trial!=null || batch!=null || capture.Active || replay.Armed ||
+            Input.GetKey(KeyCode.Space) || GetComponent<Zu7JointMapping>().ValidationError()!=null)
+        {
+            Debug.LogWarning("[Zu7][FOLLOW] F4 实机跟随需 F8 连接 Touch，结束预览操作并松键");
+            return;
+        }
+        try
+        {
+            device.Read(true,out bool down,out Quaternion? attitude);
+            if (down || !attitude.HasValue)
+            {
+                Debug.LogWarning("[Zu7][FOLLOW] 请松开笔键并等待 Touch 就绪");
+                return;
+            }
+            ClearTarget();
+            GetComponent<Zu7JointMapping>().DiscardPendingPose();
+            trailCount = 0;
+            followStarted = followTick = Time.realtimeSinceStartupAsDouble;
+            followSequence = clutch = 0;
+            pipeReady = clutchReady = engaged = false;
+            if (fromAlignment)
+            {
+                gate.Reset(followTick);
+                followSession = alignmentSession;
+                mirror.FeedbackOnly = false;
+                savedAngles = null;
+                holdingEnabled = false;
+                pipeReady = true;
+                Debug.Log("[Zu7][FOLLOW] F5 → F4 · 保持使能，松键等待跟随就绪");
+                return;
+            }
+            mirror = gameObject.AddComponent<Zu7PoseReceiver>();
+            mirror.Monitor = guard;
+            if (!mirror.enabled) throw new InvalidOperationException("反馈端口不可用");
+            followSession = DateTime.UtcNow.Ticks;
+            Debug.Log("[Zu7][FOLLOW] 实机上电、使能 · 松键等待 LIVE 反馈");
+            StartHelper(followSession);
+        }
+        catch (Exception ex) { LockPreview("[FOLLOW] 启动失败 "+ex.Message); }
+    }
+
+    private void TickFollow()
+    {
+        double now = Time.realtimeSinceStartupAsDouble;
+        if (Input.GetKeyDown(KeyCode.Escape)) { LockPreview("Esc 退出实机跟随"); return; }
+        if (!Application.isFocused || settingsChanged || !device.Connected)
+        { LockPreview("失焦、映射改变或 Touch 断开"); return; }
+        if (FollowKey()) { LockPreview("F4 退出跟随 · 请求下使能"); return; }
+        if ((helper==null && alignmentSocket==null) || (helper!=null && helper.HasExited))
+        { LockPreview("实机进程退出 · "+helperMessage); return; }
+        if (!mirror || !mirror.enabled || guard.Fault!=null)
+        { LockPreview(guard.Fault ?? "实机反馈接收停止"); return; }
+        if (pipeReady && now-followTick>=.25)
+        { LockPreview($"Unity 帧中断 {(now-followTick)*1000:F1} ms"); return; }
+        followTick = now;
+        bool live = mirror.TryGetLiveTcpMm(out liveTcp);
+        if (live && mirror.SessionId!=followSession)
+        { LockPreview("反馈会话不匹配"); return; }
+        if (!live && now-followStarted>45)
+        { LockPreview("等待实机反馈超时"); return; }
+        if (!pipeReady) return;
+
+        Vector3 raw = device.Read(true,out bool pressed,out Quaternion? orientation);
+        bool held = pressed || Input.GetKey(KeyCode.Space);
+        if (!orientation.HasValue) { LockPreview("Touch 姿态中断"); return; }
+        var sample = gate.Observe(now,raw.x,raw.y,raw.z,25,engaged);
+        if (sample==TouchPositionGate.Result.Jump || sample==TouchPositionGate.Result.TimedOut ||
+            (engaged && sample!=TouchPositionGate.Result.Ready))
+        { LockPreview("Touch 采样异常 "+sample); return; }
+        if (!live || sample!=TouchPositionGate.Result.Ready) clutchReady = false;
+        else if (!held) clutchReady = true;
+        held &= clutchReady;
+        if (held)
+        {
+            var q = orientation.Value;
+            if (!guard.Observe(now,raw.x,raw.y,raw.z,q.x,q.y,q.z,q.w,pauseOnStill:true))
+            { LockPreview(guard.Fault); return; }
+        }
+        if (held)
+        {
+            if (!engaged)
+            {
+                clutch++;
+                followHand = raw;
+                followAnchor = liveTcp;
+                Debug.Log($"[Zu7][FOLLOW] 按下 #{clutch} 起点 {liveTcp:F2} mm");
+            }
+            followGoal = followAnchor + motionScale*MapVector(raw-followHand);
+        }
+        else
+        {
+            if (engaged) Debug.Log("[Zu7][FOLLOW] 松键 · 请求暂停");
+            guard.ClearHistory();
+            followGoal = liveTcp;
+        }
+        bool edge = held!=engaged;
+        engaged = held;
+        if (live)
+        {
+            SampleTrail(World(liveTcp));
+            desiredTrail[trailHead] = World(followGoal);
+        }
+        // Keep reading Touch every frame. Send clutch transitions immediately.
+        if (followSequence!=0 && !edge && now-lastFollowSend<.008) return;
+        lastFollowSend = now;
+        byte[] header = alignmentSocket!=null ? AlignmentPacket(4) : null;
+        long stamp = header==null ? DateTime.UtcNow.Ticks : BitConverter.ToInt64(header,13);
+        string frame = string.Format(CultureInfo.InvariantCulture,
+            "[{0},{1},{2},{3},{4:R},{5:R},{6:R}]",++followSequence,stamp,clutch,
+            held?"true":"false",followGoal.x,followGoal.y,followGoal.z);
+        if (header!=null)
+        {
+            byte[] body = System.Text.Encoding.UTF8.GetBytes(frame);
+            byte[] packet = new byte[header.Length+body.Length];
+            header.CopyTo(packet,0);
+            body.CopyTo(packet,header.Length);
+            alignmentSocket.Send(packet,packet.Length);
+        }
+        else
+        {
+            helper.StandardInput.WriteLine(frame);
+            helper.StandardInput.Flush();
+        }
+    }
+
+    private void DrawFollow()
+    {
+        Camera cam = Camera.main;
+        if (mirror && mirror.HasSample && cam)
+        {
+            DrawTrail(cam,true);
+            DrawTrail(cam);
+            Marker(cam,World(followGoal),true);
+            Marker(cam,World(liveTcp),false);
+        }
+        string state = !clutchReady ? "松键等待实机反馈" : engaged ? "跟随中" : "已松键";
+        GUI.Box(new Rect(8,84,Mathf.Min(680,Screen.width-16),68),
+            $"实机 XYZ · {state} · 笔键 / 空格跟随 · F4 或 Esc 退出并下使能\n"+
+            $"黄 目标 {followGoal:F1}    青 实测 {liveTcp:F1}    Δ {Vector3.Distance(followGoal,liveTcp):F2} mm\n"+
+            lastMonitor);
+    }
+}
