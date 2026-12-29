@@ -1,6 +1,15 @@
 # Touch × JAKA Zu7 实机跟随
 
-2026-12-29 20:03 姿态提速与停笔跟随实测版。Unity 在每次按键时记录 Touch 位姿，通过相对位移和四元数控制已标定的刀尖 TCP。Bridge 默认使用单连接 jkrc、EDG 模式 0、8 ms 周期和笛卡尔 NLF。
+2026-12-29 21:45 实机基准版。Unity 在每次按键时记录 Touch 位姿，通过相对位移和四元数控制已标定的刀尖 TCP。Bridge 使用单连接 jkrc、EDG 模式 0、8 ms 周期和笛卡尔 NLF。
+
+## 21:45 发令平滑与停手反馈
+
+本次保留控制柜笛卡尔 NLF。平移上限为 150 mm/s、600 mm/s²、4000 mm/s³，姿态上限为 30 °/s、150 °/s²、1500 °/s³。尚未切换速度前瞻。
+
+- 平移和姿态的启动死区分别为 1 mm 和 5°。Bridge 用最近三拍姿态平滑转动，用四拍内的距离变化提前减速。待发转角上限为 0.48°，含平滑窗口。XYZ 仍会追赶已给出的目标。
+- F5 单次对齐单独使用 5 秒反馈等待，F4 沿用跟随时限。松键退出伺服，重按从当前刀尖位姿开始。
+- [21:45 实机记录](Fluent%20Simulation/Tools/Zu7Bridge/Logs/20261229_214529_align_46164.csv) 共 3354 条运动指令，全部返回成功。358 条连续相同位姿下，EDG 回报的 TCP 空间跨度仍达 0.691 mm。固定 1 秒后，Z 轴相隔 0.288 秒的 196 对读数重合。EDG 反馈无法代替外部刀尖测量。
+- 下载后打开[工作日志的 21:45 实机结果](Fluent%20Simulation/output/Zu7Tool/工作日志.html#zs-latest)查看曲线。[分析脚本](Fluent%20Simulation/Tools/Zu7Bridge/analyze_hold.py)可直接读取 CSV。新版 follow 行的第 30–32 列记录待发角度、舍弃角度和姿态跟随状态，第 33–44 列为同帧的六轴角度和速度。
 
 ## 20:03 姿态提速与停笔跟随
 
@@ -33,6 +42,6 @@
 - 已移除一次性 EDG 试跑标记。当前默认使用 edg_servo_p。
 - [Unity 工程](JAZK%20Zu7)使用 2022.3.62f3c1。工程保留现场绝对路径。请核对 Packages/manifest.json 中 Editor Coroutines 1.0.0 和 URDF Importer 0.5.2-preview 的本地依赖，以及 Zu7TouchPreview.cs 中 Python 和 Bridge 的位置。
 - 本机使用 JAKA SDK V2.3.4 x64，Touch 插件目录为 Assets/TouchPreview/Plugins/x86_64。厂商 SDK、HapticsDirect.dll 和 hd.dll 需从授权安装目录提供。Python 封装来自 [jakapak 9004beb](https://github.com/aiking76/jakapak/tree/9004bebd9a48589644bd78eae4e20434f7fbc621)。
-- 工作日志包含历史项目记录，本快照附上述四份 CSV。其他历史附件仍指向原工作区。
+- 工作日志保留本项目的历史对照记录。本快照附九份 CSV，其他历史附件和厂商头文件仍指向原工作区。
 
 此版本用于实机研发，启动前应由现场操作员核对工作空间、工具、控制器和急停状态。

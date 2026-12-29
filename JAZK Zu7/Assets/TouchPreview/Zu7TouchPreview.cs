@@ -349,20 +349,13 @@ public sealed partial class Zu7TouchPreview : MonoBehaviour
                     }
                     if (reply!="READY") continue;
                     alignmentSubmitted=true;
-                    mirror.AwaitingMovePose=true;
                     SendAlignment(0);
                     continue;
                 }
                 if (reply.StartsWith("FAULT ",StringComparison.Ordinal))
                 { LockPreview(reply); return; }
-                if (reply.StartsWith("POSE ",StringComparison.Ordinal) && long.TryParse(reply.Substring(5),out long poseSeq))
-                {
-                    mirror.ConfirmMovePose(poseSeq);
-                    continue;
-                }
                 if (reply=="HOLD")
                 {
-                    mirror.AwaitingMovePose=false;
                     holdingEnabled=true;
                     pathResult="已到位 · 保持使能 · F4 实机跟随 · Esc 下使能";
                     continue;
@@ -393,7 +386,7 @@ public sealed partial class Zu7TouchPreview : MonoBehaviour
                     LockPreview("关闭使能未确认，请核对示教器");
                 return;
             }
-            if (Time.realtimeSinceStartupAsDouble-lastAlignmentReply>(mirror && mirror.AwaitingMovePose ? 1.0 : .5))
+            if (Time.realtimeSinceStartupAsDouble-lastAlignmentReply >= Zu7PoseReceiver.AlignmentGapMs/1000.0)
             { HandleAlignmentSocketFailure("单次执行端无响应"); return; }
             double now=Time.realtimeSinceStartupAsDouble;
             if (now-lastAlignmentHeartbeat>=.04)

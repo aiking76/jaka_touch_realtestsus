@@ -1,5 +1,6 @@
 """Zu7 单次对齐及 Unity 笛卡尔跟随。无参数只运行内存模拟。"""
 import argparse
+from collections import deque
 import csv
 import math
 import json
@@ -31,20 +32,31 @@ EDG_PORT = 10020
 EDG_CONTROL = 0
 SERVO_STEPS = 1
 SERVO_PERIOD = .008 * SERVO_STEPS
-# Cartesian NLF: translation in mm, rotation in degrees. The command holds
-# the entry RPY. Set jerk for a 100 ms ramp to the acceleration ceiling.
+# Cartesian NLF: translation in mm, rotation in degrees.
 SERVO_MAX_SPEED = 150.0
 SERVO_ACCEL = 600.0
+# JAKA's NLF_CART tuning guide warns of oscillation near a fixed target.
+# Keep translational jerk independent of the Bridge acceleration limit.
+# https://www.jaka.com/docs/documents/SDK/filter_setting.html
+SERVO_JERK = 4000.0     # mm/s³
+XYZ_ENTRY = 1.0  # mm
+XYZ_NOISE = .1
+XYZ_STILL = .3
+XYZ_SETTLE = .4  # seconds
 TURN_SPEED = 30.0       # deg/s
 TURN_ACCEL = 150.0      # deg/s²
 TURN_NOISE = math.radians(.12)
+TURN_ENTRY = math.radians(5.0)
+TURN_STILL = math.radians(.5)
+TURN_SETTLE = .4  # seconds inside the stationary band before re-arming
 TURN_STEP = math.radians(TURN_SPEED)*SERVO_PERIOD
-# Limit the unissued part of a rotation to two nominal EDG steps.
+# Combined angle still to send, including the three-sample smoothing window.
 TURN_PENDING = 2*TURN_STEP
-SERVO_NLF = (SERVO_MAX_SPEED, SERVO_ACCEL, SERVO_ACCEL/.100,
+SERVO_NLF = (SERVO_MAX_SPEED, SERVO_ACCEL, SERVO_JERK,
              TURN_SPEED, TURN_ACCEL, TURN_ACCEL/.100)
-# Aggregate F5 submission window only. Never authorize a move with stale data.
-F5_SUBMIT_WINDOW = 1.0
+# F5 waits for feedback from a single non-blocking MoveJ. This is not a
+# motion duration, a heartbeat lease or the F4 streaming deadline.
+F5_WAIT = 5.0
 clock = time.monotonic
 
 
@@ -359,16 +371,16 @@ class Arm(JakaArm):
         self.trace.writerow([stamp,"sample",round((clock()-begin)*1000,3),state,*q,*tcp,data[1],stamp])
         return Sample(begin,stamp,q,tcp,state,bool(data[1]))
 
-    def verify_snapshot(self,alive=lambda: True):
+    def verify_snapshot(self,alive=lambda: True,timeout=LEASE):
         # No target has been accepted. Retry only slow reads, never errors or motions.
         for attempt in range(4):
             require(alive(),"Unity disconnected")
             reference = self.read()
             require(reference.state==(0,1,1), "controller not ready")
-            if clock()-reference.start < LEASE:
+            if clock()-reference.start < timeout:
                 current = self.snapshot()
                 require(current.state==(0,1,1), "controller not ready")
-                if clock()-current.start < LEASE:
+                if clock()-current.start < timeout:
                     break
             report(f"等待首帧 · 慢采样 {attempt+1}/4",flush=True)
         else:
@@ -390,14 +402,14 @@ class Arm(JakaArm):
         self.trace.writerow([stamp,"post_move_pose",round((ticks()-stamp)/10000,3),"pose",*q,*tcp])
         return pose_bytes(session,seq,stamp,q,tcp)
 
-    def issue(self, target, speed):
+    def issue(self, target, speed, timeout=LEASE):
         check_point(target)
         report("TX MoveJ deg "+" ".join(f"{a:.3f}" for a in target),flush=True)
         self.pending = True
         started=clock()
         self.call("joint_move_extend",list(map(math.radians,target)),0,False,
                   math.radians(speed),math.radians(10),0.0)
-        require(clock()-started < LEASE, "joint_move_extend timeout")
+        require(clock()-started < timeout, f"joint_move_extend timeout · {timeout:g} s")
 
     def stop(self):
         if self.pending:
@@ -406,12 +418,15 @@ class Arm(JakaArm):
 
 
 class Sample:
-    def __init__(self, start, stamp, q, tcp, state, idle):
+    def __init__(self, start, stamp, q, tcp, state, idle, dq_deg_s=None):
         self.start,self.stamp,self.q,self.tcp = start,stamp,q,tcp
         self.state,self.idle = state,idle
+        self.dq_deg_s = dq_deg_s
 
-    def check(self):
-        require(clock()-self.start < LEASE,"stale measurement")
+    def check(self, phase="", timeout=LEASE):
+        age = clock()-self.start
+        if not age < timeout:
+            raise RuntimeError(f"{phase}反馈过期 {age*1000:.1f} ms，时限 {timeout*1000:.0f} ms · stale measurement")
         self.verify_state()
 
     def verify_state(self):
@@ -429,14 +444,15 @@ def pose_bytes(session,seq,stamp,q,tcp):
 
 
 class Motion:
-    def __init__(self,path,speed):
+    def __init__(self,path,speed,timeout=LEASE):
         self.path,self.speed = path,speed
+        self.timeout = timeout
         self.index = 0
         self.begin = None
         self.stable = None
 
     def advance(self, arm, sample, permit):
-        sample.check()
+        sample.check(timeout=self.timeout)
         permit()
         goal = self.path[self.index]
         error = difference(sample.q,goal)
@@ -448,8 +464,12 @@ class Motion:
             previous = self.path[self.index-1]
             for x, a, b in zip(sample.q, previous, goal):
                 require(min(a,b)-.15 <= x <= max(a,b)+.15, "joint tracking deviation")
-            require(clock()-self.begin < 5 + 2*difference(self.path[self.index-1],goal)/self.speed, "MoveJ timeout")
-            if not sample.idle or error>.08:
+            at_goal = sample.idle and error <= .08
+            # The travel deadline applies until arrival. The required dwell
+            # verifies a stationary endpoint and is not additional travel.
+            if self.stable is None or not at_goal:
+                require(clock()-self.begin < 5 + 2*difference(previous,goal)/self.speed, "MoveJ timeout")
+            if not at_goal:
                 self.stable=None
                 return False
             if self.stable is None:
@@ -461,12 +481,15 @@ class Motion:
             arm.pending=False
         if self.index==len(self.path)-1 or (self.index==0 and difference(sample.q,self.path[-1])<=.02):
             return True
+        permit()
+        # Reacquire the start before issuing a new command. A slow read must
+        # never authorize movement or advance the index without a submission.
+        if clock()-sample.start >= LEASE:
+            return False
         self.index+=1
         self.stable=None
+        arm.issue(self.path[self.index],self.speed,self.timeout)
         self.begin=clock()
-        sample.check()
-        permit()
-        arm.issue(self.path[self.index],self.speed)
         return False
 
 
@@ -513,7 +536,7 @@ class Bridge:
             require(not self.failure,self.failure)
             # An SDK call can stall the Python listener. Consume already queued
             # datagrams before selecting the next target, even on the SDK thread.
-            if self.follow is not None:
+            if self.follow is not None or (self.client and clock()-self.last >= LEASE):
                 self.drain_locked()
             require(not self.failure,self.failure)
             age = clock()-self.last
@@ -528,6 +551,15 @@ class Bridge:
         age=(ticks()-stamp)/1e7
         if kind==2 and addr==self.client:
             self.failure="cancelled"
+            return
+        if (kind==1 and addr==self.client and self.follow is None and
+                len(data)==HEADER.size and stamp>self.sent and LEASE<=age<F5_WAIT):
+            # A blocking SDK call may leave a queue of heartbeats. Account for
+            # their original send intervals only. Never refresh self.last or
+            # acknowledge a stale packet: permit() still needs a live heartbeat.
+            if (stamp-self.sent)/1e7>=LEASE:
+                self.failure="heartbeat gap"
+            self.sent=stamp
             return
         if not 0<=age<LEASE:
             if kind==4 and addr==self.client:
@@ -611,10 +643,24 @@ class Bridge:
                 require(alive(), "Unity disconnected")
                 require(self.client or clock()-waiting_since < 60, "F5 wait timeout")
                 s=arm.snapshot()
-                s.check()
-                require(last is None or s.start-last<LEASE,"feedback gap")
+                phase = "F5 保持" if done else ("F5 对齐" if move and move.index else "F5 起点")
+                s.check(phase,F5_WAIT)
                 now=clock()
+                require(alive(),"Unity disconnected")
                 gap=0 if last is None else (s.start-last)*1000
+                if last is not None and s.start-last >= F5_WAIT:
+                    raise RuntimeError(f"{phase}采样间隔 {gap:.1f} ms，时限 {F5_WAIT:g} s · feedback gap")
+                # A delayed in-flight reading still checks state and joint
+                # travel. For the start, arrival or handoff, wait for a fresh
+                # snapshot within the F5 window, without publishing an old pose.
+                if now-s.start >= LEASE and (not move or not move.index or s.idle or done):
+                    if self.path:
+                        self.permit()
+                    if move:
+                        move.stable=None
+                    since = last if last is not None else waiting_since
+                    require(now-since < F5_WAIT, f"{phase}等待新反馈超时 {F5_WAIT:g} s")
+                    continue
                 last=s.start
                 if now>=next_report:
                     report(f"RX #{count+1} 状态 {(now-s.start)*1000:.1f} ms 间隔 {gap:.1f} ms 到位 {int(s.idle)} J6 {s.q[5]:.2f}°",flush=True)
@@ -632,7 +678,7 @@ class Bridge:
                 elif path:
                     self.permit()
                     if move is None:
-                        move=Motion(path,5)
+                        move=Motion(path,5,F5_WAIT)
                         print(f"已收到 {len(path)-1} 段，起点 {path[0]}，终点 {path[-1]}",flush=True)
                         # Acquire a fresh, post-request sample before accepting the start.
                         continue
@@ -650,11 +696,10 @@ class Bridge:
                         pose_start=clock()
                         frame=arm.pose_packet(self.session,count+1)
                         elapsed=clock()-s.start
-                        require(elapsed<F5_SUBMIT_WINDOW,"F5 提交及补读超时 ≥1000 ms")
-                        require(clock()-pose_start<LEASE,"F5 补读姿态过期")
+                        require(elapsed<F5_WAIT,f"F5 提交及补读超时 ≥{F5_WAIT:g} s")
                         self.permit()
                         last=pose_start
-                        report(f"[F5] 起点采样至补读完成 {elapsed*1000:.1f} ms / 1000 ms",flush=True)
+                        report(f"[F5] 起点采样至补读完成 {elapsed*1000:.1f} ms / {F5_WAIT:g} s",flush=True)
                         count+=1
                         publish(frame)
                         self.set_status(f"POSE {count}")
@@ -861,9 +906,10 @@ class EdgFeedback:
         require(vel is not None, "EDG 缺少有效关节速度")
         self.last_id, self.received = frame, now
         self.count += 1
-        idle = max(abs(math.degrees(v)) for v in vel) < .3
+        dq_deg_s = [math.degrees(v) for v in vel]
+        idle = max(map(abs, dq_deg_s)) < .3
         # EDG has no power/error bits. Never synthesize an enabled state.
-        return Sample(now, stamp, q, tcp, None, idle)
+        return Sample(now, stamp, q, tcp, None, idle, dq_deg_s)
 
     def check_state(self):
         state, error, message = simple_state(self.arm.call("get_robot_status_simple"))
@@ -927,16 +973,45 @@ class TipOrientation:
     def __init__(self, rpy):
         self.rpy = list(rpy)
         self.start = self.current = self.goal = Rotation.from_euler("xyz",rpy)
+        self.previous = self.planned = self.current
         self.hand = Rotation.identity()
+        self.still_since = None
+        self.still_pose = self.hand
         self.pending_deg = self.dropped_deg = 0.0
 
-    def advance(self, turn):
+    @property
+    def rotating(self):
+        return self.still_since is not None
+
+    def advance(self, turn, now):
+        raw = Rotation.from_quat(turn)
+        if not self.rotating:
+            # Net turn from clutch-down or the most recent stable pose.
+            # Absorb the threshold into the reference, never send it as a jump.
+            delta = (raw * self.hand.inv()).as_rotvec()
+            angle = math.hypot(*delta)
+            if angle <= TURN_ENTRY:
+                return self.rpy
+            self.hand = Rotation.from_rotvec(delta*(TURN_ENTRY/angle)) * self.hand
+            self.start = self.hand.inv() * self.current
+            self.still_pose, self.still_since = raw, now
+            noise = 0.0  # first step already excludes the full entry angle
+        else:
+            if (raw * self.still_pose.inv()).magnitude() > TURN_STILL:
+                self.still_pose, self.still_since = raw, now
+            elif now-self.still_since >= TURN_SETTLE:
+                self.still_since = None
+                self.hand = raw
+                self.previous = self.planned = self.goal = self.current
+                self.pending_deg = self.dropped_deg = 0.0
+                return self.rpy
+            noise = TURN_NOISE
         # Measure against the last filtered pose, not the previous sample:
         # intentional small turns accumulate, repeated/noisy frames do not.
-        delta = (Rotation.from_quat(turn) * self.hand.inv()).as_rotvec()
+        delta = (raw * self.hand.inv()).as_rotvec()
         angle = math.hypot(*delta)
-        if angle > TURN_NOISE + 1e-10:
-            travel = angle-TURN_NOISE
+        if angle > noise + 1e-10:
+            travel = angle-noise
             motion = Rotation.from_rotvec(delta*(travel/angle))
             self.hand = motion * self.hand
             self.goal = motion * self.goal
@@ -948,21 +1023,36 @@ class TipOrientation:
                 correction = min(misalignment, .5*travel)
                 self.goal = Rotation.from_rotvec(offset*(correction/misalignment)) * self.goal
 
-        # Discard excess pending motion. Repeated frames can only consume
-        # this short allowance, never rebuild the absolute target at rest.
-        error = (self.goal * self.current.inv()).as_rotvec()
+        # One step of the existing budget belongs to smoothing. Only the
+        # remainder may stay ahead of the rate-limited plan.
+        allowance = TURN_PENDING - TURN_STEP
+        center = self.planned
+        error = (self.goal * center.inv()).as_rotvec()
         angle = math.hypot(*error)
-        self.dropped_deg = math.degrees(max(0.0, angle-TURN_STEP-TURN_PENDING))
-        self.pending_deg = math.degrees(min(TURN_PENDING, max(0.0, angle-TURN_STEP)))
-        if angle < 1e-10:
-            return self.rpy
-        if angle > TURN_STEP:
+        self.dropped_deg = math.degrees(max(0.0, angle-TURN_STEP-allowance))
+        if angle > TURN_STEP + 1e-12:
             direction = error/angle
-            self.current = Rotation.from_rotvec(direction*TURN_STEP) * self.current
+            self.planned = Rotation.from_rotvec(direction*TURN_STEP) * center
             if self.dropped_deg > 0:
-                self.goal = Rotation.from_rotvec(direction*TURN_PENDING) * self.current
+                self.goal = Rotation.from_rotvec(direction*allowance) * self.planned
         else:
-            self.current = self.goal
+            self.planned = self.goal
+
+        # Average the last three plans in the center pose's tangent space.
+        # A single repeated Unity sample no longer demands an abrupt stop.
+        # No Euler averaging, extrapolation, or queued commands across grips.
+        if self.previous is center is self.planned:
+            self.pending_deg = 0.0
+            if self.current is center:
+                return self.rpy
+            self.current = center
+        else:
+            inverse = center.inv()
+            back = (self.previous * inverse).as_rotvec()
+            ahead = (self.planned * inverse).as_rotvec()
+            self.current = Rotation.from_rotvec((back+ahead)/3) * center
+            self.previous = center
+            self.pending_deg = math.degrees((self.goal * self.current.inv()).magnitude())
         # Choose the nearest equivalent ZYX representation across +/-pi.
         x,y,z = self.current.as_euler("xyz")
         choices = ((x,y,z),(x+math.pi,math.pi-y,z+math.pi))
@@ -972,12 +1062,48 @@ class TipOrientation:
         return self.rpy
 
 
+class TranslationGate:
+    """Independent radial deadband in the robot base frame (mm)."""
+    def __init__(self, anchor):
+        self.reference = list(anchor)
+        self.hold = list(anchor)
+        self.filtered = list(anchor)
+        self.still_since = None
+
+    def advance(self, raw, now):
+        if self.still_since is None:
+            delta = [v-r for v,r in zip(raw,self.reference)]
+            distance = math.hypot(*delta)
+            if distance <= XYZ_ENTRY:
+                return self.hold
+            # Consume the entry radius once; never send a 1 mm catch-up step.
+            self.offset = [r + d*XYZ_ENTRY/distance - h
+                           for r,d,h in zip(self.reference,delta,self.hold)]
+            self.still_point, self.still_since = list(raw), now
+            noise = 0.0
+        else:
+            if math.dist(raw,self.still_point) > XYZ_STILL:
+                self.still_point, self.still_since = list(raw), now
+            elif now-self.still_since >= XYZ_SETTLE:
+                self.reference = list(raw)
+                self.hold = list(self.filtered)
+                self.still_since = None
+                return self.hold
+            noise = XYZ_NOISE
+        delta = [v-o-f for v,o,f in zip(raw,self.offset,self.filtered)]
+        distance = math.hypot(*delta)
+        if distance > noise:
+            self.filtered = [f+d*(1-noise/distance) for f,d in zip(self.filtered,delta)]
+        return self.filtered
+
+
 class CartesianTrajectory:
     """Plan one fixed-duration XYZ segment per send. Never replay a missed tick."""
     def __init__(self, actual, period=SERVO_PERIOD):
         self.period = period
         self.position = list(actual)
         self.velocity = [0.0]*3
+        self.gaps = deque([(0.0, tuple(actual))]*4, maxlen=4)
 
     def advance(self, target):
         # Only the initial pose comes from EDG. Clipping each new target to
@@ -985,21 +1111,30 @@ class CartesianTrajectory:
         dt = self.period
         delta = [t-p for t,p in zip(target,self.position)]
         distance = math.hypot(*delta)
-        # Approach a moving target over a few cycles. Reserve braking distance
-        # for a stationary target, including the next discrete segment.
+        # Estimate closing distance per send over four ticks. Reserve up to
+        # two ticks for a turn, but never remove more than half the gap.
+        # Once the target is stationary, taper this margin to at most 10%
+        # so early braking doesn't prolong the final approach.
+        old_gap, old_target = self.gaps[0]
+        closing = max(0.0, (old_gap-distance)/len(self.gaps))
+        moved = math.dist(old_target, target)
+        self.gaps.append((distance, tuple(target)))
+        braking_distance = distance - min(.5*distance, 2*closing, moved+.1*distance)
         dv = SERVO_ACCEL*dt
-        brake = math.sqrt(2*SERVO_ACCEL*distance + (.5*dv)**2) - .5*dv
+        brake = math.sqrt(2*SERVO_ACCEL*braking_distance + (.5*dv)**2) - .5*dv
         speed = min(SERVO_MAX_SPEED, distance/(3*dt), brake)
         desired = [d*speed/distance for d in delta] if distance else [0.0]*3
         change = [v-u for v,u in zip(desired,self.velocity)]
         scale = dv/max(dv, math.hypot(*change))
         velocity = [u+scale*d for u,d in zip(self.velocity,change)]
-        # Do not extend a move past a stopped or reversed hand target.
-        travel = math.hypot(*velocity)*dt
-        if sum(v*d for v,d in zip(velocity,delta)) <= 0:
+        # Stop at the closest point on this segment, including oblique turns.
+        # Never coast away from a stationary or reversed target.
+        travel_sq = sum(v*v for v in velocity)*dt*dt
+        along = sum(v*d for v,d in zip(velocity,delta))*dt
+        if along <= 0:
             velocity = [0.0]*3
-        elif travel > distance:
-            velocity = [v*distance/travel for v in velocity]
+        elif travel_sq > along:
+            velocity = [v*along/travel_sq for v in velocity]
         self.position = [p+v*dt for p,v in zip(self.position,velocity)]
         self.velocity = velocity
         return self.position
@@ -1127,6 +1262,7 @@ def follow_session(arm, session, stream=None, count=0, publish=None, parent_aliv
             if trajectory is None:
                 require(s.idle, "起点未静止")
                 anchor = list(actual)
+                translation = TranslationGate(anchor)
                 trajectory = CartesianTrajectory(anchor,period)
                 progress = TrackingProgress()
                 orientation = TipOrientation(s.tcp[3:])
@@ -1135,8 +1271,8 @@ def follow_session(arm, session, stream=None, count=0, publish=None, parent_aliv
                 cmd = trajectory.position
             else:
                 xyz = [p+d for p,d in zip(anchor,displacement)]
-                cmd = trajectory.advance(xyz)
-                rpy = orientation.advance(turn)
+                cmd = trajectory.advance(translation.advance(xyz,now))
+                rpy = orientation.advance(turn,now)
             arm.pending = True
             target_ms = (ticks()-stamp)/10000
             last_tx = clock()
@@ -1149,10 +1285,16 @@ def follow_session(arm, session, stream=None, count=0, publish=None, parent_aliv
             arm.trace.writerow([ticks(),"follow_timing",round(target_ms,3),seq,
                                 round(read_ms,3),round(servo_ms,3),round(gap_ms,3)])
             frame_id = () if mock else feed.last_id
-            # Append diagnostics after the existing pose fields (both in degrees).
-            arm.trace.writerow([ticks(),"follow",gap_ms,seq,stamp,clutch,None,
-                                *xyz,*s.tcp,*cmd,*frame_id,*turn,*rpy,
-                                orientation.pending_deg,orientation.dropped_deg])
+            # Pending and dropped angles (degrees), then the rotation gate.
+            row = [ticks(),"follow",gap_ms,seq,stamp,clutch,None,
+                   *xyz,*s.tcp,*cmd,*frame_id,*turn,*rpy,
+                   orientation.pending_deg,orientation.dropped_deg,int(orientation.rotating)]
+            # Keep the first 32 EDG columns stable. Append J1..J6 (deg), then
+            # dJ1..dJ6 (deg/s) from the very same edg_get_stat result as TCP.
+            if s.dq_deg_s is not None:
+                row.extend(s.q)
+                row.extend(s.dq_deg_s)
+            arm.trace.writerow(row)
             if release_if_needed(stream.latest()):
                 continue
             if not mock and progress.observe(now,actual,cmd):
@@ -1162,7 +1304,8 @@ def follow_session(arm, session, stream=None, count=0, publish=None, parent_aliv
             if clock()>=report_at:
                 report(f"[FOLLOW] RX {feed.count} TX #{seq} 反馈读取 {read_ms:.2f} ms "
                        f"目标年龄 {target_ms:.1f} ms edg_servo_p {servo_ms:.1f} ms "
-                       f"指令间隔 {gap_ms:.1f} ms TCP偏差 {math.dist(xyz,actual):.2f} mm",flush=True)
+                       f"指令间隔 {gap_ms:.1f} ms TCP偏差 {math.dist(xyz,actual):.2f} mm "
+                       f"姿态{'跟随' if orientation.rotating else '保持'}",flush=True)
                 report_at = clock()+.5
     except BaseException as ex:
         report("[FOLLOW][STOP]",ex,flush=True)
@@ -1224,7 +1367,7 @@ def real_session(mode,arm,delta,unity=False):
         arm.startup(alignment=True,alive=lambda: not closed.is_set())
         require(not closed.is_set(),"Unity disconnected")
         arm.prepare()
-        arm.verify_snapshot(lambda: not closed.is_set())
+        arm.verify_snapshot(lambda: not closed.is_set(),timeout=F5_WAIT)
         bridge=Bridge(server,ticks())
         print("等待 Unity F5 单次 MoveJ",flush=True)
         bridge.run(arm,lambda data:server.sendto(data,(LOOPBACK,25077)),lambda: not closed.is_set())

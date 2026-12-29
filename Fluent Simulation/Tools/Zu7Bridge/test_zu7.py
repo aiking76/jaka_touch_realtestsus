@@ -90,6 +90,9 @@ class Tests(unittest.TestCase):
         call=arm.call
         def timed(name,*args):
             nonlocal now
+            if name=="joint_move_extend":
+                # A slow pre-command snapshot must be refreshed, not acted on.
+                self.assertLess(now-frames[-1],250)
             now+={"joint_move_extend":move_ms,"get_robot_status":next(initial,status_ms) if name=="get_robot_status" else 0,
                   "get_joint_position":15.209,"get_tcp_position":15.073}.get(name,0)
             bridge.last=now/1000
@@ -103,8 +106,8 @@ class Tests(unittest.TestCase):
             fields=payload.split(b",")
             self.assertEqual(int(fields[3]),len(frames)+1)
             if frames:
-                self.assertLess(now-frames[-1],1000 if len(frames)==2 else 250)
-            self.assertLess(now-int(fields[4])/10000,250)
+                self.assertLess(now-frames[-1],5000)
+            self.assertLess(now-int(fields[4])/10000,5000)
             frames.append(int(fields[4])/10000)
         with patch.object(z,"clock",lambda:now/1000),patch.object(z,"ticks",lambda:round(now*10000)),patch.object(bridge.quit,"wait"):
             try:
@@ -130,12 +133,42 @@ class Tests(unittest.TestCase):
         self.replay_bridge(125.511,31.112,initial=(20.204,106.646))
 
     def test_stale_start_never_issues(self):
+        self.replay_bridge(125.511,31,initial=(20,251,31))
         with self.assertRaisesRegex(RuntimeError,"stale"):
-            self.replay_bridge(125.511,31,initial=(20,251),expect_issue=False)
+            self.replay_bridge(125.511,31,initial=(20,5000),expect_issue=False)
 
     def test_poll_real_gap_aborts(self):
+        # 20:55:02 F5 status read and a multi-second delay while moving.
+        for delay in (250.695, 4900):
+            self.replay_bridge(125,31,initial=(20,70,delay))
+        self.replay_bridge(125,31,initial=(20,70,31,4900))  # delayed arrival
         with self.assertRaisesRegex(RuntimeError,"stale"):
-            self.replay_bridge(125,31,initial=(20,70,255))
+            self.replay_bridge(125,31,initial=(20,70,5000))
+
+    def test_f5_delayed_reply_does_not_resubmit(self):
+        self.replay_bridge(1200,31)
+        with self.assertRaisesRegex(RuntimeError,"joint_move_extend timeout"):
+            self.replay_bridge(5000,31)
+
+    def test_f5_queued_heartbeats_preserve_send_times(self):
+        from unittest.mock import Mock, patch
+        addr=("127.0.0.1",1)
+        base=10**10
+        with patch.object(z,"ticks",return_value=base+10**7), patch.object(z,"clock",return_value=1.0):
+            for times, expected in ((range(40,1001,40),None),
+                                    (range(40,681,40),"heartbeat timeout"),
+                                    ([40,80,120,400,440,960],"heartbeat gap")):
+                sock=Mock()
+                bridge=z.Bridge(sock,42)
+                bridge.client,bridge.sent=addr,base
+                frames=[(z.HEADER.pack(z.MAGIC,42,1,base+ms*10000),addr) for ms in times]
+                sock.recvfrom.side_effect=frames+[BlockingIOError()]
+                if expected:
+                    with self.assertRaisesRegex(RuntimeError,expected):
+                        bridge.permit()
+                else:
+                    bridge.permit()
+                    self.assertEqual(bridge.last,1.0)
 
     def test_explicit_tcp(self):
         from unittest.mock import Mock

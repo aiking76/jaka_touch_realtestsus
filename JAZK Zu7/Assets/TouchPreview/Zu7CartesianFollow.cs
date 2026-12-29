@@ -20,7 +20,7 @@ public sealed partial class Zu7TouchPreview
     {
         if (!device.Connected || !Application.isFocused || !trackTip || !ValidMapping() ||
             !robotBase || !flange || !rotation || settingsChanged ||
-            (fromAlignment ? !holdingEnabled || !mirror || !mirror.enabled || mirror.Stale ||
+            (fromAlignment ? !holdingEnabled || !mirror || !mirror.enabled || !mirror.FreshForFollow ||
                 alignmentSocket==null || mirror.SessionId!=alignmentSession :
                 helper!=null || GetComponent<Zu7PoseReceiver>()!=null) ||
             following || aligning || trial!=null || batch!=null || capture.Active || replay.Armed ||

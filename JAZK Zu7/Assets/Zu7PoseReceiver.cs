@@ -11,7 +11,11 @@ using UnityEngine;
 public sealed class Zu7PoseReceiver : MonoBehaviour
 {
     private const int Port = 25077;
-    private const long TimeoutTicks = 1000 * TimeSpan.TicksPerMillisecond;
+    // FeedbackOnly is the F5 alignment session. F4 and F11 use the normal mirror deadline.
+    internal const int AlignmentGapMs = 5000;
+    private const int MirrorGapMs = 1000;
+    private int GapMs => FeedbackOnly ? AlignmentGapMs : MirrorGapMs;
+    private long TimeoutTicks => GapMs * TimeSpan.TicksPerMillisecond;
     // Sender and Unity are separate processes/clocks; never reject a packet for being
     // a few ms "in the future" just because time.time_ns() is ahead of DateTime.UtcNow.
     private const long ClockSkewTicks = 100 * TimeSpan.TicksPerMillisecond;
@@ -78,12 +82,8 @@ public sealed class Zu7PoseReceiver : MonoBehaviour
 
     internal Zu7Guard Monitor;
     internal bool FeedbackOnly;
-    internal bool AwaitingMovePose;
-    internal void ConfirmMovePose(long seq)
-    {
-        if (sequence>=seq) AwaitingMovePose=false;
-    }
-    private const int GapMs = 1000;
+    internal bool FreshForFollow => HasSample && !Stale &&
+        DateTime.UtcNow.Ticks - readTicks < MirrorGapMs * TimeSpan.TicksPerMillisecond;
     internal bool CopyLiveAngles(float[] dest)
     {
         if (!TryGetLiveTcpMm(out _)) return false;
@@ -145,7 +145,7 @@ public sealed class Zu7PoseReceiver : MonoBehaviour
         if (!HasSample) return;
 
         long age = DateTime.UtcNow.Ticks - readTicks;
-        Stale = age < -ClockSkewTicks || age >= (Monitor == null ? TimeoutTicks : GapMs * TimeSpan.TicksPerMillisecond);
+        Stale = age < -ClockSkewTicks || age >= TimeoutTicks;
         if (age < 0) age = 0;
         if (Stale) Monitor?.Trip("镜像数据过期");
         string source = demo ? "DEMO 模拟" : "LIVE 实机只读";
