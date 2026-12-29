@@ -35,8 +35,14 @@ SERVO_PERIOD = .008 * SERVO_STEPS
 # the entry RPY. Set jerk for a 100 ms ramp to the acceleration ceiling.
 SERVO_MAX_SPEED = 150.0
 SERVO_ACCEL = 600.0
+TURN_SPEED = 30.0       # deg/s
+TURN_ACCEL = 150.0      # deg/s²
+TURN_NOISE = math.radians(.12)
+TURN_STEP = math.radians(TURN_SPEED)*SERVO_PERIOD
+# Limit the unissued part of a rotation to two nominal EDG steps.
+TURN_PENDING = 2*TURN_STEP
 SERVO_NLF = (SERVO_MAX_SPEED, SERVO_ACCEL, SERVO_ACCEL/.100,
-             10.0, 40.0, 400.0)
+             TURN_SPEED, TURN_ACCEL, TURN_ACCEL/.100)
 # Aggregate F5 submission window only. Never authorize a move with stale data.
 F5_SUBMIT_WINDOW = 1.0
 clock = time.monotonic
@@ -917,20 +923,46 @@ def inspect_tracking(arm, seq, last_tx, actual, cmd):
 
 
 class TipOrientation:
-    """Base-frame quaternion delta applied to the calibrated TCP at clutch entry."""
+    """Track relative pen turns in the base frame, independently of tip XYZ."""
     def __init__(self, rpy):
         self.rpy = list(rpy)
-        self.start = self.current = Rotation.from_euler("xyz",rpy)
+        self.start = self.current = self.goal = Rotation.from_euler("xyz",rpy)
+        self.hand = Rotation.identity()
+        self.pending_deg = self.dropped_deg = 0.0
 
     def advance(self, turn):
-        target = Rotation.from_quat(turn) * self.start
-        error = (target * self.current.inv()).as_rotvec()
+        # Measure against the last filtered pose, not the previous sample:
+        # intentional small turns accumulate, repeated/noisy frames do not.
+        delta = (Rotation.from_quat(turn) * self.hand.inv()).as_rotvec()
+        angle = math.hypot(*delta)
+        if angle > TURN_NOISE + 1e-10:
+            travel = angle-TURN_NOISE
+            motion = Rotation.from_rotvec(delta*(travel/angle))
+            self.hand = motion * self.hand
+            self.goal = motion * self.goal
+            # Recover alignment lost to rate limiting only during new turns.
+            # Correction cannot cancel or reverse the operator's increment.
+            offset = (self.hand * self.start * self.goal.inv()).as_rotvec()
+            misalignment = math.hypot(*offset)
+            if misalignment > 1e-10:
+                correction = min(misalignment, .5*travel)
+                self.goal = Rotation.from_rotvec(offset*(correction/misalignment)) * self.goal
+
+        # Discard excess pending motion. Repeated frames can only consume
+        # this short allowance, never rebuild the absolute target at rest.
+        error = (self.goal * self.current.inv()).as_rotvec()
         angle = math.hypot(*error)
-        step = math.radians(SERVO_NLF[3])*SERVO_PERIOD
+        self.dropped_deg = math.degrees(max(0.0, angle-TURN_STEP-TURN_PENDING))
+        self.pending_deg = math.degrees(min(TURN_PENDING, max(0.0, angle-TURN_STEP)))
         if angle < 1e-10:
             return self.rpy
-        self.current = (Rotation.from_rotvec(error*(step/angle)) * self.current
-                        if angle > step else target)
+        if angle > TURN_STEP:
+            direction = error/angle
+            self.current = Rotation.from_rotvec(direction*TURN_STEP) * self.current
+            if self.dropped_deg > 0:
+                self.goal = Rotation.from_rotvec(direction*TURN_PENDING) * self.current
+        else:
+            self.current = self.goal
         # Choose the nearest equivalent ZYX representation across +/-pi.
         x,y,z = self.current.as_euler("xyz")
         choices = ((x,y,z),(x+math.pi,math.pi-y,z+math.pi))
@@ -1082,7 +1114,7 @@ def follow_session(arm, session, stream=None, count=0, publish=None, parent_aliv
                     continue
                 active = clutch
                 arm.call("servo_move_enable",True,True)
-                # Capture pose and fixed orientation from a new post-entry frame.
+                # Reset both the position and orientation references on re-grip.
                 next_tick = clock()
                 continue
 
@@ -1117,8 +1149,10 @@ def follow_session(arm, session, stream=None, count=0, publish=None, parent_aliv
             arm.trace.writerow([ticks(),"follow_timing",round(target_ms,3),seq,
                                 round(read_ms,3),round(servo_ms,3),round(gap_ms,3)])
             frame_id = () if mock else feed.last_id
+            # Append diagnostics after the existing pose fields (both in degrees).
             arm.trace.writerow([ticks(),"follow",gap_ms,seq,stamp,clutch,None,
-                                *xyz,*s.tcp,*cmd,*frame_id,*turn,*rpy])
+                                *xyz,*s.tcp,*cmd,*frame_id,*turn,*rpy,
+                                orientation.pending_deg,orientation.dropped_deg])
             if release_if_needed(stream.latest()):
                 continue
             if not mock and progress.observe(now,actual,cmd):
