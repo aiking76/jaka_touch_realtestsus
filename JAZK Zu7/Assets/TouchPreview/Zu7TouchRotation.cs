@@ -88,6 +88,15 @@ public sealed class Zu7TouchRotation : MonoBehaviour
 
     private Quaternion MapOrientation() => MapOrientation(hand);
 
+    // Relative base-frame rotation for the active tool TCP, independent
+    // of the preview's absolute flange alignment and diagnostic modes.
+    internal Quaternion FollowDelta(Quaternion start, Quaternion current)
+    {
+        Quaternion delta = current * Quaternion.Inverse(start);
+        Vector3 v = MapAxis(new Vector3(delta.x, delta.y, delta.z));
+        return RobotTurn(new Quaternion(v.x, v.y, v.z, delta.w)).normalized;
+    }
+
     internal Quaternion MapOrientation(Quaternion hand)
     {
         if (mode != Mode.Wrist)

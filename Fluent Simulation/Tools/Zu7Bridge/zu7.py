@@ -12,6 +12,8 @@ import sys
 import threading
 import time
 
+from scipy.spatial.transform import Rotation
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "jakapak"))
 from jakapak import JakaArm
@@ -26,10 +28,8 @@ LOOPBACK = "127.0.0.1"
 LEASE = .250
 FEEDBACK_LEASE = .60
 EDG_PORT = 10020
-EDG_FEEDBACK_ONLY = 1  # edg_init_extend mode 1 allows servo_p.
 EDG_CONTROL = 0
-NEXT_FOLLOW = HERE / "Logs" / "next_follow.txt"
-SERVO_STEPS = 2
+SERVO_STEPS = 1
 SERVO_PERIOD = .008 * SERVO_STEPS
 # Cartesian NLF: translation in mm, rotation in degrees. The command holds
 # the entry RPY. Set jerk for a 100 ms ramp to the acceleration ceiling.
@@ -688,9 +688,11 @@ class FollowInput:
         self.changed = threading.Event()
 
     def accept(self, data):
-        seq, stamp, clutch, held, x, y, z = data
+        require(len(data)==11, "需要 Unity 刀尖六自由度跟随帧")
+        seq, stamp, clutch, held, x, y, z, *turn = data
         require(type(seq) is int and type(stamp) is int and type(clutch) is int
-                and type(held) is bool and all(math.isfinite(v) for v in (x,y,z)),
+                and type(held) is bool and all(math.isfinite(v) for v in (x,y,z))
+                and .999 < math.hypot(*turn) < 1.001,
                 "无效跟随帧")
         age = (ticks()-stamp)/1e7
         require(stamp>=self.session and 0<=age<LEASE, f"目标过期 #{seq} {age*1000:.1f} ms")
@@ -712,7 +714,7 @@ class FollowInput:
             # Unity UTC ticks may repeat. Sequence orders frames; identical
             # timestamps must never renew the original monotonic deadline.
             origin = old[5] if old and stamp==old[1] else now-age
-            self.frame = (seq,stamp,clutch,held,[x,y,z],origin)
+            self.frame = (seq,stamp,clutch,held,[x,y,z],origin,turn)
         self.changed.set()
 
     def read(self):
@@ -914,6 +916,30 @@ def inspect_tracking(arm, seq, last_tx, actual, cmd):
         require(not flag, f"#{seq} 控制柜报告{reason}")
 
 
+class TipOrientation:
+    """Base-frame quaternion delta applied to the calibrated TCP at clutch entry."""
+    def __init__(self, rpy):
+        self.rpy = list(rpy)
+        self.start = self.current = Rotation.from_euler("xyz",rpy)
+
+    def advance(self, turn):
+        target = Rotation.from_quat(turn) * self.start
+        error = (target * self.current.inv()).as_rotvec()
+        angle = math.hypot(*error)
+        step = math.radians(SERVO_NLF[3])*SERVO_PERIOD
+        if angle < 1e-10:
+            return self.rpy
+        self.current = (Rotation.from_rotvec(error*(step/angle)) * self.current
+                        if angle > step else target)
+        # Choose the nearest equivalent ZYX representation across +/-pi.
+        x,y,z = self.current.as_euler("xyz")
+        choices = ((x,y,z),(x+math.pi,math.pi-y,z+math.pi))
+        def unwrap(angles):
+            return [p+math.remainder(a-p,math.tau) for p,a in zip(self.rpy,angles)]
+        self.rpy = min(map(unwrap,choices),key=lambda q:math.dist(q,self.rpy))
+        return self.rpy
+
+
 class CartesianTrajectory:
     """Plan one fixed-duration XYZ segment per send. Never replay a missed tick."""
     def __init__(self, actual, period=SERVO_PERIOD):
@@ -947,15 +973,6 @@ class CartesianTrajectory:
         return self.position
 
 
-def take_edg_request():
-    # The existing process mutex serializes real sessions. Consume once at
-    # F4 entry, never on F5, per button press or after a failed mode change.
-    if not NEXT_FOLLOW.exists() or NEXT_FOLLOW.read_text(encoding="ascii").strip() != "edg_servo_p":
-        return False
-    NEXT_FOLLOW.write_text("used\n",encoding="ascii")
-    return True
-
-
 def follow_session(arm, session, stream=None, count=0, publish=None, parent_alive=lambda:True):
     standalone = stream is None
     if standalone:
@@ -977,13 +994,13 @@ def follow_session(arm, session, stream=None, count=0, publish=None, parent_aliv
     mock = isinstance(arm.rc, Mock)
     feed = None
     active = None
-    last_tx = trajectory = progress = rpy = None
+    last_tx = trajectory = progress = orientation = anchor = None
     report_at = next_pub = next_health = 0.0
     mirror_count = count
 
     def release_if_needed(frame):
         nonlocal active, last_tx, trajectory, next_health
-        seq,_,clutch,held,_,_ = frame
+        seq,_,clutch,held,_,_,_ = frame
         if active is None or (held and clutch==active):
             return False
         arm.call("servo_move_enable",False,True)
@@ -1003,17 +1020,15 @@ def follow_session(arm, session, stream=None, count=0, publish=None, parent_aliv
             require(not stream.latest()[3],"请松键等待首帧")
         else:
             report("[F4] 沿用 F5 使能和实机反馈会话",flush=True)
-        direct = not mock and take_edg_request()
-        sender = "edg_servo_p" if direct else "servo_p"
-        period = .008 if direct else SERVO_PERIOD
+        period = SERVO_PERIOD
         if mock:
             feed = PoseFeed(Arm(Mock(), NullTrace()), session, publish, count).start()
         else:
-            feed = EdgFeedback(arm, EDG_CONTROL if direct else EDG_FEEDBACK_ONLY)
+            feed = EdgFeedback(arm, EDG_CONTROL)
             feed.start()
-            report(f"[FOLLOW] 单连接 {sender} · 笛卡尔 NLF {SERVO_NLF} · EDG 模式 {feed.mode} {feed.local}:{EDG_PORT} · "
+            report(f"[FOLLOW] 单连接 edg_servo_p · 笛卡尔 NLF {SERVO_NLF} · EDG 模式 {feed.mode} {feed.local}:{EDG_PORT} · "
                    f"周期 {period*1000:.0f} ms",flush=True)
-        report("[FOLLOW] 等待笔键或空格 · TCP XYZ mm · 固定 RPY",flush=True)
+        report("[FOLLOW] 等待笔键或空格 · 当前刀尖 TCP · 相对 XYZ 和姿态",flush=True)
         next_tick = clock()
         while True:
             delay = next_tick-clock()
@@ -1024,7 +1039,7 @@ def follow_session(arm, session, stream=None, count=0, publish=None, parent_aliv
             if release_if_needed(frame):
                 continue
             # EDG reports pose, not power or error bits. Check those by RPC
-            # outside active motion. While moving, check each servo_p response
+            # outside active motion. While moving, check each edg_servo_p response
             # and enforce the controller frame and Unity input deadlines.
             if not mock and active is None and clock() >= next_health:
                 feed.check_state()
@@ -1044,13 +1059,20 @@ def follow_session(arm, session, stream=None, count=0, publish=None, parent_aliv
             frame = stream.latest()
             if release_if_needed(frame):
                 continue
-            seq,stamp,clutch,held,xyz,_ = frame
+            seq,stamp,clutch,held,displacement,_,turn = frame
             if active is None:
                 if not held or not s.idle:
                     next_tick = clock()+period
                     continue
                 if not mock:
                     feed.check_state()
+                    # Both pose sources must reference the selected TCP, not
+                    # a flange position offset by the length of the knife.
+                    tcp = arm.call("get_actual_tcp_position")
+                    require(math.dist(tcp[:3],s.tcp[:3]) <= 1.0 and
+                            (Rotation.from_euler("xyz",tcp[3:]).inv() *
+                             Rotation.from_euler("xyz",s.tcp[3:])).magnitude() <= .01,
+                            "EDG 位姿与当前工具 TCP 不一致，请核对刀尖工具坐标系")
                     # Must succeed outside SERVO, before each new clutch.
                     arm.call("servo_move_use_carte_NLF", *SERVO_NLF)
                 # Recheck the clutch after any blocking call before mode entry.
@@ -1067,35 +1089,36 @@ def follow_session(arm, session, stream=None, count=0, publish=None, parent_aliv
             require(parent_alive(),"Unity disconnected")
             now = clock()
             gap_ms = 0.0 if last_tx is None else (now-last_tx)*1000
-            require(gap_ms < LEASE*1000,f"{sender} 断流 {gap_ms:.1f} ms")
+            require(gap_ms < LEASE*1000,f"edg_servo_p 断流 {gap_ms:.1f} ms")
             require(now-s.start < LEASE,"跟随反馈过期")
             actual = s.tcp[:3]
             if trajectory is None:
                 require(s.idle, "起点未静止")
-                trajectory = CartesianTrajectory(actual,period)
+                anchor = list(actual)
+                trajectory = CartesianTrajectory(anchor,period)
                 progress = TrackingProgress()
-                rpy = list(s.tcp[3:])
+                orientation = TipOrientation(s.tcp[3:])
+                xyz = anchor
+                rpy = orientation.rpy
                 cmd = trajectory.position
             else:
+                xyz = [p+d for p,d in zip(anchor,displacement)]
                 cmd = trajectory.advance(xyz)
+                rpy = orientation.advance(turn)
             arm.pending = True
             target_ms = (ticks()-stamp)/10000
             last_tx = clock()
-            if direct:
-                arm.call("edg_servo_p",cmd+rpy,0,1,0)
-                queue = None  # EDG does not return a queue length.
-            else:
-                queue = arm.call("servo_p",cmd+rpy,0,SERVO_STEPS)
+            arm.call("edg_servo_p",cmd+rpy,0,SERVO_STEPS,0)
             servo_ms = (clock()-last_tx)*1000
-            require(servo_ms < LEASE*1000,f"{sender} 调用超时 {servo_ms:.1f} ms")
+            require(servo_ms < LEASE*1000,f"edg_servo_p 调用超时 {servo_ms:.1f} ms")
             # Preserve phase for normal scheduler jitter. After an overrun,
             # start a new period instead of issuing a burst of catch-up points.
             next_tick = max(next_tick+period, last_tx+period-.001)
             arm.trace.writerow([ticks(),"follow_timing",round(target_ms,3),seq,
                                 round(read_ms,3),round(servo_ms,3),round(gap_ms,3)])
             frame_id = () if mock else feed.last_id
-            arm.trace.writerow([ticks(),"follow",gap_ms,seq,stamp,clutch,queue,
-                                *xyz,*s.tcp,*cmd,*frame_id])
+            arm.trace.writerow([ticks(),"follow",gap_ms,seq,stamp,clutch,None,
+                                *xyz,*s.tcp,*cmd,*frame_id,*turn,*rpy])
             if release_if_needed(stream.latest()):
                 continue
             if not mock and progress.observe(now,actual,cmd):
@@ -1104,8 +1127,8 @@ def follow_session(arm, session, stream=None, count=0, publish=None, parent_aliv
                 continue
             if clock()>=report_at:
                 report(f"[FOLLOW] RX {feed.count} TX #{seq} 反馈读取 {read_ms:.2f} ms "
-                       f"目标年龄 {target_ms:.1f} ms {sender} {servo_ms:.1f} ms "
-                       f"指令间隔 {gap_ms:.1f} ms 队列 {queue} TCP偏差 {math.dist(xyz,actual):.2f} mm",flush=True)
+                       f"目标年龄 {target_ms:.1f} ms edg_servo_p {servo_ms:.1f} ms "
+                       f"指令间隔 {gap_ms:.1f} ms TCP偏差 {math.dist(xyz,actual):.2f} mm",flush=True)
                 report_at = clock()+.5
     except BaseException as ex:
         report("[FOLLOW][STOP]",ex,flush=True)

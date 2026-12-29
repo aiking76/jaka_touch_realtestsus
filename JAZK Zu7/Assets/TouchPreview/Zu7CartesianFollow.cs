@@ -9,6 +9,7 @@ public sealed partial class Zu7TouchPreview
     private bool pipeReady, clutchReady, engaged;
     private double followStarted, followTick, lastFollowSend;
     private Vector3 followHand, followAnchor, followGoal, liveTcp;
+    private Quaternion followHandStart;
 
     private static bool FollowKey() => Input.GetKeyDown(KeyCode.F4) &&
             !Input.GetKey(KeyCode.LeftAlt) && !Input.GetKey(KeyCode.RightAlt) &&
@@ -18,7 +19,7 @@ public sealed partial class Zu7TouchPreview
     private void BeginFollow(bool fromAlignment=false)
     {
         if (!device.Connected || !Application.isFocused || !trackTip || !ValidMapping() ||
-            !robotBase || !flange || settingsChanged ||
+            !robotBase || !flange || !rotation || settingsChanged ||
             (fromAlignment ? !holdingEnabled || !mirror || !mirror.enabled || mirror.Stale ||
                 alignmentSocket==null || mirror.SessionId!=alignmentSession :
                 helper!=null || GetComponent<Zu7PoseReceiver>()!=null) ||
@@ -100,16 +101,21 @@ public sealed partial class Zu7TouchPreview
             if (!guard.Observe(now,raw.x,raw.y,raw.z,q.x,q.y,q.z,q.w,pauseOnStill:true))
             { LockPreview(guard.Fault); return; }
         }
+        Quaternion turn = Quaternion.identity;
+        Vector3 displacement = Vector3.zero;
         if (held)
         {
             if (!engaged)
             {
                 clutch++;
                 followHand = raw;
+                followHandStart = orientation.Value;
                 followAnchor = liveTcp;
                 Debug.Log($"[Zu7][FOLLOW] 按下 #{clutch} 起点 {liveTcp:F2} mm");
             }
-            followGoal = followAnchor + motionScale*MapVector(raw-followHand);
+            displacement = motionScale*MapVector(raw-followHand);
+            followGoal = followAnchor + displacement;
+            turn = rotation.FollowDelta(followHandStart,orientation.Value);
         }
         else
         {
@@ -130,8 +136,8 @@ public sealed partial class Zu7TouchPreview
         byte[] header = alignmentSocket!=null ? AlignmentPacket(4) : null;
         long stamp = header==null ? DateTime.UtcNow.Ticks : BitConverter.ToInt64(header,13);
         string frame = string.Format(CultureInfo.InvariantCulture,
-            "[{0},{1},{2},{3},{4:R},{5:R},{6:R}]",++followSequence,stamp,clutch,
-            held?"true":"false",followGoal.x,followGoal.y,followGoal.z);
+            "[{0},{1},{2},{3},{4:R},{5:R},{6:R},{7:R},{8:R},{9:R},{10:R}]",++followSequence,stamp,clutch,
+            held?"true":"false",displacement.x,displacement.y,displacement.z,turn.x,turn.y,turn.z,turn.w);
         if (header!=null)
         {
             byte[] body = System.Text.Encoding.UTF8.GetBytes(frame);
@@ -159,7 +165,7 @@ public sealed partial class Zu7TouchPreview
         }
         string state = !clutchReady ? "松键等待实机反馈" : engaged ? "跟随中" : "已松键";
         GUI.Box(new Rect(8,84,Mathf.Min(680,Screen.width-16),68),
-            $"实机 XYZ · {state} · 笔键 / 空格跟随 · F4 或 Esc 退出并下使能\n"+
+            $"实机刀尖 TCP · 六自由度 · {state} · 笔键 / 空格跟随 · F4 或 Esc 退出并下使能\n"+
             $"黄 目标 {followGoal:F1}    青 实测 {liveTcp:F1}    Δ {Vector3.Distance(followGoal,liveTcp):F2} mm\n"+
             lastMonitor);
     }

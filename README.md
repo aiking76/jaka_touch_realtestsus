@@ -1,8 +1,14 @@
 # Touch × JAKA Zu7 实机跟随
 
-2026-12-29 18:58 的实测快照。Unity 采集 Touch 位移，Python Bridge 通过同一个 jkrc 会话发送绝对笛卡尔位置，保持进入伺服时的 RPY。
+2026-12-29 19:27 姿态跟随可用版。Unity 在每次按键时记录 Touch 位姿，通过相对位移和四元数控制已标定的刀尖 TCP。Bridge 默认使用单连接 jkrc、EDG 模式 0、8 ms 周期和笛卡尔 NLF。
 
-## 实测记录
+## 六自由度实测基准
+
+[19:27 实机记录](Fluent%20Simulation/Tools/Zu7Bridge/Logs/20261229_192735_align_25016.csv) 包含 26.61 秒、3,158 条发令。最大实测姿态变化 35.75°。在 9.709–11.712 秒内，TCP 旋转 17.01°，手部平移目标最大跨度为 0.49 mm，控制柜反馈的 TCP 最大跨度为 0.97 mm。实体刀尖精度还取决于工具标定。
+
+本次角速度、角加速度、角加加速度分别为 10°/s、40°/s²、400°/s³。快速转动时角度偏差最高达 42.36°，手停后仍会追赶。此提交保留优化前的实测行为。Unity 和 Bridge 必须配套使用，Bridge 另需 SciPy（现场 1.16.3）。
+
+## 早期 XYZ 跟随记录
 
 下载后打开 [工作日志](Fluent%20Simulation/output/Zu7Tool/工作日志.html)，选择 2026-12-29，查看 18:58 条目、原始截图和完整对照表。两次手部轨迹和采样时长不同。
 
@@ -17,10 +23,10 @@
 
 ## 版本与依赖
 
-- [Bridge 源码](Fluent%20Simulation/Tools/Zu7Bridge/zu7.py)沿用本次测试版本。18:58 使用 EDG 模式 0、8 ms、笛卡尔 NLF（150 mm/s、600 mm/s²、6000 mm/s³），取消了 25 mm 指令超前裁剪。
-- 试跑标记只生效一次。仓库不携带本机标记，新会话默认使用 servo_p 和 EDG 模式 1。实测配置与默认配置有区别。
+- [Bridge 源码](Fluent%20Simulation/Tools/Zu7Bridge/zu7.py)已切换为六自由度版本。18:58 使用 EDG 模式 0、8 ms、笛卡尔 NLF（150 mm/s、600 mm/s²、6000 mm/s³），取消了 25 mm 指令超前裁剪。
+- 已移除一次性 EDG 试跑标记。当前默认使用 edg_servo_p。
 - [Unity 工程](JAZK%20Zu7)使用 2022.3.62f3c1。工程保留现场绝对路径。请核对 Packages/manifest.json 中 Editor Coroutines 1.0.0 和 URDF Importer 0.5.2-preview 的本地依赖，以及 Zu7TouchPreview.cs 中 Python 和 Bridge 的位置。
 - 本机使用 JAKA SDK V2.3.4 x64，Touch 插件目录为 Assets/TouchPreview/Plugins/x86_64。厂商 SDK、HapticsDirect.dll 和 hd.dll 需从授权安装目录提供。Python 封装来自 [jakapak 9004beb](https://github.com/aiking76/jakapak/tree/9004bebd9a48589644bd78eae4e20434f7fbc621)。
-- 工作日志包含历史项目记录，本快照仅附本次对比的两份 CSV。其他历史附件仍指向原工作区。
+- 工作日志包含历史项目记录，本快照附上述三份 CSV。其他历史附件仍指向原工作区。
 
 此版本用于实机研发，启动前应由现场操作员核对工作空间、工具、控制器和急停状态。

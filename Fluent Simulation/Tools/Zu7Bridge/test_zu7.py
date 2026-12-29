@@ -325,14 +325,14 @@ class Tests(unittest.TestCase):
                     if case=="handoff":
                         calls=[]
                         self.rc.servo_move_enable=lambda on,block:(calls.append(on) or (0,))
-                        self.rc.servo_p=lambda *args:(calls.append("xyz") or (0,0))
+                        self.rc.edg_servo_p=lambda pose,mode,steps,index:(calls.append((mode,steps,index)) or (0,))
                         for seq in range(1,13):
                             stamp=z.ticks()
-                            frame=[seq,stamp,int(seq>=4),4<=seq<=8,-213,679,105]
+                            frame=[seq,stamp,int(seq>=4),4<=seq<=8,0,0,0,0,0,0,1]
                             ui.send(z.HEADER.pack(z.MAGIC,42,4,stamp)+json.dumps(frame).encode())
                             time.sleep(.04)
                         self.assertIs(calls[0],True)
-                        self.assertIn("xyz",calls)
+                        self.assertIn((0,1,0),calls)
                         self.assertIs(calls[-1],False)
                         self.assertEqual(self.rc.disables,0)
                         self.assertEqual([int(r.split(b",")[3]) for r in frames],list(range(1,len(frames)+1)))
