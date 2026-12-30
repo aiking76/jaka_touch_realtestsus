@@ -4,6 +4,10 @@ using System;
 internal sealed class Zu7Guard
 {
     internal const float WristRange = 360f;
+    internal const int LiveTimeoutMs = 1000;
+    internal const double LiveTimeoutSeconds = LiveTimeoutMs/1000.0;
+    // Unity mirror diagnostic for J1..J6, independent of tool and controller settings.
+    internal const double MirrorJointSpeedDegS = 150.0;
 
     // Continuous absolute joint readings; never wrap measured feedback.
     internal static bool ShortStep(float start, float previous, float next)
@@ -25,7 +29,7 @@ internal sealed class Zu7Guard
     {
         if (Fault != null) return false;
         if (!held) { ClearHistory(); return false; }
-        if (!(dt > 0 && dt < .25)) return Trip("Touch 采样中断");
+        if (!(dt > 0 && dt < LiveTimeoutSeconds)) return Trip("Touch 采样中断");
         if (!(mm >= 0 && mm <= 25)) return Trip("位置突跳");
         if (!(angle >= 0 && angle <= 20)) return Trip("姿态突跳或无效");
         return true;
@@ -71,7 +75,7 @@ internal sealed class Zu7Guard
         if (count>0 && !Touch(t-last.t,p.Distance(last),p.Angle(last),true)) return false;
         // HapticsDirect has no source frame ID. Repetition alone cannot prove a disconnect.
         if (count==0 || !p.Same(last)) changed=t;
-        Still = t-changed>=.25;
+        Still = t-changed>=LiveTimeoutSeconds;
         if (Still && !pauseOnStill) return Trip("原始位姿持续不变，疑似断流");
         last=p;
         if (Before(t-.020,out Point a))
@@ -111,7 +115,7 @@ internal sealed class Zu7Guard
         return Trip("六轴全零，姿态未核实 · 请核对本体电源与示教器");
     }
     internal bool Frame(long session, long seq, long ticks, long id, long next, long stamp,
-                        long now, float[] prior, float[] data, int gapMs=250)
+                        long now, float[] prior, float[] data, int gapMs=LiveTimeoutMs)
     {
         if (Fault != null) return false;
         long nowTicks = TimeSpan.TicksPerMillisecond * 100;
@@ -128,8 +132,10 @@ internal sealed class Zu7Guard
             double min = i == 1 || i == 3 ? -85 : i == 2 ? -175 : i == 5 ? -WristRange : -360;
             double max = min == -85 ? 265 : -min;
             if (v < min || v > max) return Trip($"J{i+1} 越界 {v:F2}°");
-            if (session != 0 && Math.Abs(v - prior[i]) > 60 * dt + .0001)
-                return Trip($"J{i+1} 采样角速度超过 60°/s");
+            double travel = Math.Abs((double)v - prior[i]);
+            if (session != 0 && travel > MirrorJointSpeedDegS * dt + .0001)
+                return Trip($"J{i+1} 采样角速度超过 {MirrorJointSpeedDegS:g}°/s，" +
+                    $"{travel/dt:F2}°/s，{prior[i]:F4}° → {v:F4}°，{dt*1000:F3} ms，镜像 #{seq} → #{next}");
         }
         return true;
     }

@@ -199,7 +199,7 @@ internal sealed class Zu7Replay
     private static string XYZ(Vector3 p) => FormattableString.Invariant($"{p.x*1000:F5},{p.y*1000:F5},{p.z*1000:F5}");
     internal static string Run(Take d,Joint[] joints,string csv,out string label)
     {
-        if (!(d.dt>=.001f && d.dt<=.1f && d.speed>=5 && d.speed<=120 && d.release>=.5 && d.release<=30)
+        if (!(d.dt>=.001f && d.dt<=.1f && d.speed>=5 && d.speed<=Zu7TouchIK.MaxPreviewSpeed && d.release>=.5 && d.release<=30)
             || d.frames.Count<3 || d.frames[0].t!=0 || d.seed.Length!=6) throw new Exception("录制参数异常");
         double last=-1;
         foreach(var f in d.frames)

@@ -8,8 +8,13 @@ public sealed partial class Zu7TouchPreview
     private int followSequence, clutch;
     private bool pipeReady, clutchReady, engaged;
     private double followStarted, followTick, lastFollowSend;
-    private Vector3 followHand, followAnchor, followGoal, liveTcp;
+    private Vector3 followHand, liveTcp;
+    // Display only. The controller's reported TCP is not an independent blade measurement.
+    private Vector3 tipStartMm, tipGoalMm;
+    private bool tipShown;
     private Quaternion followHandStart;
+    // The offline F10 preview has its own smoother. Never stack it on the live path.
+    private readonly TouchStreamFilter followInput=new TouchStreamFilter();
 
     private static bool FollowKey() => Input.GetKeyDown(KeyCode.F4) &&
             !Input.GetKey(KeyCode.LeftAlt) && !Input.GetKey(KeyCode.RightAlt) &&
@@ -42,7 +47,9 @@ public sealed partial class Zu7TouchPreview
             trailCount = 0;
             followStarted = followTick = Time.realtimeSinceStartupAsDouble;
             followSequence = clutch = 0;
-            pipeReady = clutchReady = engaged = false;
+            pipeReady = clutchReady = engaged = tipShown = false;
+            followInput.Reset();
+            Debug.Log($"[Zu7][FOLLOW] Touch 输入滤波 {TouchStreamFilter.Tau*1000:g} ms · 偏差上限 {TouchStreamFilter.PositionBoundMm:g} mm / {TouchStreamFilter.AngleBoundDeg:g}°");
             if (fromAlignment)
             {
                 gate.Reset(followTick);
@@ -75,7 +82,7 @@ public sealed partial class Zu7TouchPreview
         { LockPreview("实机进程退出 · "+helperMessage); return; }
         if (!mirror || !mirror.enabled || guard.Fault!=null)
         { LockPreview(guard.Fault ?? "实机反馈接收停止"); return; }
-        if (pipeReady && now-followTick>=.25)
+        if (pipeReady && now-followTick>=Zu7Guard.LiveTimeoutSeconds)
         { LockPreview($"Unity 帧中断 {(now-followTick)*1000:F1} ms"); return; }
         followTick = now;
         bool live = mirror.TryGetLiveTcpMm(out liveTcp);
@@ -105,30 +112,45 @@ public sealed partial class Zu7TouchPreview
         Vector3 displacement = Vector3.zero;
         if (held)
         {
+            // Validate the unfiltered sample above. Process every valid Touch read
+            // before the send gate, with no state carried between button presses.
+            if (!engaged) followInput.Reset();
+            followInput.Push(now,raw,orientation.Value);
             if (!engaged)
             {
                 clutch++;
-                followHand = raw;
-                followHandStart = orientation.Value;
-                followAnchor = liveTcp;
+                followHand = followInput.Position;
+                followHandStart = followInput.Rotation;
                 Debug.Log($"[Zu7][FOLLOW] 按下 #{clutch} 起点 {liveTcp:F2} mm");
             }
-            displacement = motionScale*MapVector(raw-followHand);
-            followGoal = followAnchor + displacement;
-            turn = rotation.FollowDelta(followHandStart,orientation.Value);
+            displacement = motionScale*MapVector(followInput.Position-followHand);
+            turn = rotation.FollowDelta(followHandStart,followInput.Rotation);
         }
         else
         {
             if (engaged) Debug.Log("[Zu7][FOLLOW] 松键 · 请求暂停");
+            followInput.Reset();
             guard.ClearHistory();
-            followGoal = liveTcp;
         }
         bool edge = held!=engaged;
         engaged = held;
-        if (live)
+        // Keep the target at the blade position at grip plus hand translation.
+        // Re-anchoring it every frame would hide tip drift during a pure turn.
+        if (live && tipMarker && tipMarker.gameObject.activeInHierarchy)
         {
-            SampleTrail(World(liveTcp));
-            desiredTrail[trailHead] = World(followGoal);
+            Vector3 tip = tipMarker.position;
+            if (!held || edge || !tipShown)
+                tipStartMm = RobotMm(robotBase.InverseTransformPoint(tip));
+            tipGoalMm = tipStartMm + displacement;
+            tipShown = true;
+            int previousHead = trailHead;
+            SampleTrail(tip);
+            if (trailHead != previousHead) desiredTrail[trailHead] = World(tipGoalMm);
+        }
+        else
+        {
+            tipShown = false;
+            trailCount = 0;
         }
         // Keep reading Touch every frame. Send clutch transitions immediately.
         if (followSequence!=0 && !edge && now-lastFollowSend<.008) return;
@@ -156,17 +178,21 @@ public sealed partial class Zu7TouchPreview
     private void DrawFollow()
     {
         Camera cam = Camera.main;
-        if (mirror && mirror.HasSample && cam)
+        string overlay = "等待模型刀尖和关节反馈";
+        if (tipShown && tipMarker && tipMarker.gameObject.activeInHierarchy && cam)
         {
+            Vector3 tip = tipMarker.position;
+            Vector3 tipMm = RobotMm(robotBase.InverseTransformPoint(tip));
             DrawTrail(cam,true);
             DrawTrail(cam);
-            Marker(cam,World(followGoal),true);
-            Marker(cam,World(liveTcp),false);
+            Marker(cam,World(tipGoalMm),true);
+            Marker(cam,tip,false);
+            overlay = $"橙 手柄目标 {tipGoalMm:F1}    青 模型刀尖 {tipMm:F1}    Δ {Vector3.Distance(tipGoalMm,tipMm):F2} mm";
         }
         string state = !clutchReady ? "松键等待实机反馈" : engaged ? "跟随中" : "已松键";
         GUI.Box(new Rect(8,84,Mathf.Min(680,Screen.width-16),68),
-            $"实机刀尖 TCP · 六自由度 · {state} · 笔键 / 空格跟随 · F4 或 Esc 退出并下使能\n"+
-            $"黄 目标 {followGoal:F1}    青 实测 {liveTcp:F1}    Δ {Vector3.Distance(followGoal,liveTcp):F2} mm\n"+
+            $"刀尖为模型估算 · 控制器 TCP 待核对 · {state} · 笔键 / 空格跟随 · F4 或 Esc 退出并下使能\n"+
+            $"{overlay}\n"+
             lastMonitor);
     }
 }

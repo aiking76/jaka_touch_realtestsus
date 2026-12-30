@@ -1,6 +1,12 @@
 # Touch × JAKA Zu7 实机跟随
 
-2026-12-29 21:45 实机基准版。Unity 在每次按键时记录 Touch 位姿，通过相对位移和四元数控制已标定的刀尖 TCP。Bridge 使用单连接 jkrc、EDG 模式 0、8 ms 周期和笛卡尔 NLF。
+2026-12-30 17:57 实机对照存档。保留此时的 Unity、单连接 jkrc Bridge、Touch 输入处理和 NLF A/B 实验入口。F4 常规跟随仍用笛卡尔 NLF。下文按时间倒序记录，旧版参数仅描述当时的版本。
+
+## 12 月 30 日同轨迹对照
+
+[实测报告](Fluent%20Simulation/output/Zu7Tool/NLF-AB/实机对照-1729A-1757B.html) · [汇总数据](Fluent%20Simulation/output/Zu7Tool/NLF-AB/实机对照-1729A-1757B.csv) · [A 原始日志](Fluent%20Simulation/Tools/Zu7Bridge/Logs/20261230_172945_align_40204.csv) · [B 原始日志](Fluent%20Simulation/Tools/Zu7Bridge/Logs/20261230_175748_align_40520.csv)
+
+A 取 17:29 日志中完整的 NLF 段，B 取 17:57 关闭滤波的完整段。两段各 4,701 点。定点后关节角反算法兰的 5.2 Hz 分量由 0.03739 mm 降至 0.00134 mm。实验使用预规划轨迹和工具 0，不能据此认定实时手控效果或刀尖精度。HTML 请下载后打开。工作日志仅同步项目条目，部分本机附件未打包。
 
 ## 21:45 发令平滑与停手反馈
 

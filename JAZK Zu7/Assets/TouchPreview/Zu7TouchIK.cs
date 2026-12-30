@@ -5,9 +5,10 @@ using UnityEngine;
 [RequireComponent(typeof(Zu7TouchPreview), typeof(Zu7JointMapping))]
 public sealed class Zu7TouchIK : MonoBehaviour
 {
-    internal float StepSpeed => Mathf.Clamp(jointSpeedDegrees, 5f, 120f);
+    internal const float MaxPreviewSpeed = 150f;
+    internal float StepSpeed => Mathf.Clamp(jointSpeedDegrees, 5f, MaxPreviewSpeed);
     [Tooltip("仿真中每个关节的最大角速度（度/秒）")]
-    [SerializeField, Range(5f, 120f)] private float jointSpeedDegrees = 60f;
+    [SerializeField, Range(5f, MaxPreviewSpeed)] private float jointSpeedDegrees = MaxPreviewSpeed;
 
     private Zu7TouchPreview preview;
     private Zu7JointMapping mapping;

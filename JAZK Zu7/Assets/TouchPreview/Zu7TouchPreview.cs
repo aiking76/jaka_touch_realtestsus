@@ -35,6 +35,7 @@ public sealed partial class Zu7TouchPreview : MonoBehaviour
     [SerializeField, Min(0f)] private float rotationBeta = .4f;
     private readonly TouchPoseFilter smoother = new TouchPoseFilter();
     private readonly TouchStillCapture capture = new TouchStillCapture();
+    private TouchInputGuide inputGuide;
     private readonly Zu7TouchDevice device = new Zu7TouchDevice();
     private readonly TouchPositionGate gate = new TouchPositionGate();
     private Zu7PoseReceiver receiver;
@@ -71,7 +72,7 @@ public sealed partial class Zu7TouchPreview : MonoBehaviour
         goal = default;
         if (Isolated || (trackTip && following && !penHeld && spaceHeld && !Input.GetKey(KeyCode.Space)) || receiver || !isActiveAndEnabled || settingsChanged || !hasReference ||
             (rotation && !rotation.Ready) || !CurrentToolMatches() ||
-            (!following && !aligning) || !hasTarget || Time.realtimeSinceStartupAsDouble - lastInputTime >= 0.25)
+            (!following && !aligning) || !hasTarget || Time.realtimeSinceStartupAsDouble - lastInputTime >= Zu7Guard.LiveTimeoutSeconds)
             return false;
         goal = new Pose(BasePoint(targetMm), targetRotation);
         return true;
@@ -100,8 +101,14 @@ public sealed partial class Zu7TouchPreview : MonoBehaviour
 #if UNITY_EDITOR
     private void EditorPause(UnityEditor.PauseState state) => OnApplicationPause(state == UnityEditor.PauseState.Paused);
 #endif
-    private void OnApplicationPause(bool paused) { if (paused && (device.Connected || mirror)) LockPreview("已暂停"); }
-    private void OnApplicationFocus(bool focus) { if (!focus && (device.Connected || mirror)) LockPreview("窗口失焦"); }
+    private void OnApplicationPause(bool paused) { if (paused) InterruptInput("已暂停"); }
+    private void OnApplicationFocus(bool focus) { if (!focus) InterruptInput("窗口失焦"); }
+    private void InterruptInput(string reason)
+    {
+        trialPreview=false;
+        if (inputGuide!=null) Disconnect(reason+" · F8 重连");
+        else if (device.Connected || mirror) LockPreview(reason);
+    }
     private void OnValidate() => settingsChanged = true;
 
     private readonly Zu7Replay replay = new Zu7Replay();
@@ -117,6 +124,11 @@ public sealed partial class Zu7TouchPreview : MonoBehaviour
 
     private void Disconnect(string message)
     {
+        if (inputGuide != null)
+        {
+            trialHint = inputGuide.Save(false);
+            inputGuide = null;
+        }
         CloseBatch(true);
         trailFrozen = true;
         EndTrial(false);
@@ -265,6 +277,66 @@ public sealed partial class Zu7TouchPreview : MonoBehaviour
     private long alignmentSession;
     private double lastAlignmentReply, lastAlignmentHeartbeat;
     private bool controllerDone, alignmentSubmitted, holdingEnabled;
+    private bool trialPreview, trialOnly;
+    private string abDigest, abDescription, abReference, abReferenceTime;
+    private bool abStreaming;
+    private enum AbState { None, ReadyA, RunA, ReadyB, RunB, Finished }
+    private AbState ab;
+    private bool abReleased;
+    private bool AbRunning => ab==AbState.RunA || ab==AbState.RunB;
+    private static bool CtrlPressed => Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
+
+    // A held or pre-pressed key cannot cross the F5 or WAIT_B boundary.
+    // PollAlignment can run twice per frame. Consume a press at most once.
+    private static bool StartEdge(ref bool released, bool ready, bool keyHeld,
+                                 bool aDown, bool bDown, bool wantA)
+    {
+        if (!ready) { released=false; return false; }
+        if (!keyHeld && !aDown && !bDown) { released=true; return false; }
+        bool accept=released && (wantA ? aDown && !bDown : bDown && !aDown);
+        released=false;
+        return accept;
+    }
+
+    private void SendExperiment(byte kind, string body)
+    {
+        var header=AlignmentPacket(kind);
+        var payload=Encoding.ASCII.GetBytes("ZYP3"+body);
+        byte[] packet=new byte[header.Length+payload.Length];
+        header.CopyTo(packet,0);
+        payload.CopyTo(packet,header.Length);
+        alignmentSocket.Send(packet,packet.Length);
+    }
+
+    private void PollExperiment()
+    {
+        if (!trialOnly || !Application.isFocused || settingsChanged || guard.Fault!=null ||
+            !mirror || !mirror.enabled || Input.GetKey(KeyCode.Escape))
+        { LockPreview(guard.Fault ?? "实验中断"); return; }
+        if (AbRunning)
+        {
+            // During stationary setup the alignment receiver and guard enforce
+            // the 5 s limit. A streaming pass keeps the separate 1 s watchdog.
+            if (abStreaming && !mirror.FreshForFollow) LockPreview("实验停止 · 反馈中断 ≥1 s");
+            return;
+        }
+        if (ab!=AbState.ReadyA && ab!=AbState.ReadyB) return;
+        bool plain=!CtrlPressed && !Input.GetKey(KeyCode.LeftAlt) && !Input.GetKey(KeyCode.RightAlt)
+                   && !Input.GetKey(KeyCode.LeftShift) && !Input.GetKey(KeyCode.RightShift);
+        bool retry=ab==AbState.ReadyA && !string.IsNullOrEmpty(abReference) && Input.GetKeyDown(KeyCode.B);
+        bool wantA=ab==AbState.ReadyA && !retry;
+        if (!StartEdge(ref abReleased,plain && mirror.FreshForFollow && !string.IsNullOrEmpty(abDigest),
+                Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.B),
+                Input.GetKeyDown(KeyCode.A),Input.GetKeyDown(KeyCode.B),wantA)) return;
+        ab=wantA ? AbState.RunA : AbState.RunB;
+        abStreaming=false;
+        pathResult="已请求启动 · 等待 Bridge 确认";
+        if (retry) SendExperiment(9,abDigest+abReference);
+        else SendExperiment(wantA ? (byte)5 : (byte)6,abDigest);
+        lastAlignmentHeartbeat=Time.realtimeSinceStartupAsDouble;
+        Debug.Log($"[Zu7][AB] 单次启动 {ab} · {abDescription} · Esc 中止"+
+                  (retry ? $" · 复用 {abReferenceTime} 的 A，B 从第 1 点开始" : ""));
+    }
 
     private byte[] AlignmentPacket(byte kind)
     {
@@ -354,14 +426,68 @@ public sealed partial class Zu7TouchPreview : MonoBehaviour
                 }
                 if (reply.StartsWith("FAULT ",StringComparison.Ordinal))
                 { LockPreview(reply); return; }
+                if (reply.StartsWith("AB_PROFILE4 ",StringComparison.Ordinal))
+                {
+                    var fields=reply.Split(new[]{' '},5);
+                    if (trialOnly && ab==AbState.ReadyA && string.IsNullOrEmpty(abDigest) &&
+                        fields.Length==5 && fields[1].Length==64 && fields[2].Length==64 &&
+                        DateTime.TryParseExact(fields[3],"yyyyMMdd_HHmmss",
+                            System.Globalization.CultureInfo.InvariantCulture,
+                            System.Globalization.DateTimeStyles.None,out var sourceTime))
+                    {
+                        abDigest=fields[1];
+                        abReference=fields[2];
+                        abReferenceTime=sourceTime.ToString("MM-dd HH:mm");
+                        abDescription=fields[4];
+                        abReleased=false;
+                    }
+                    continue;
+                }
+                if (reply.StartsWith("AB_PROFILE3 ",StringComparison.Ordinal))
+                {
+                    var fields=reply.Split(new[]{' '},3);
+                    if (trialOnly && ab==AbState.ReadyA && string.IsNullOrEmpty(abDigest) &&
+                        fields.Length==3 && fields[1].Length==64)
+                    {
+                        abDigest=fields[1];
+                        abDescription=fields[2];
+                        abReleased=false;
+                    }
+                    continue;
+                }
                 if (reply=="HOLD")
                 {
+                    if (ab!=AbState.None) continue;
+                    if (trialOnly)
+                    {
+                        ab=AbState.ReadyA;
+                        abReleased=false;
+                        continue;
+                    }
                     holdingEnabled=true;
-                    pathResult="已到位 · 保持使能 · F4 实机跟随 · Esc 下使能";
+                    pathResult="已到位 · 保持使能 · F4 跟随 · Esc 下使能";
+                    continue;
+                }
+                if (reply=="AB WAIT_B")
+                {
+                    if (ab==AbState.RunA)
+                    {
+                        ab=AbState.ReadyB;
+                        abReleased=false;
+                        Debug.Log("[Zu7][AB] A 已完成 · 等待新的 B 按键");
+                    }
+                    continue;
+                }
+                if (reply.StartsWith("AB ",StringComparison.Ordinal))
+                {
+                    if (AbRunning && (reply.EndsWith(" baseline",StringComparison.Ordinal) ||
+                        reply.Contains(" move_") || reply.Contains(" hold_"))) abStreaming=true;
+                    pathResult=reply;
                     continue;
                 }
                 if (reply=="DISABLING")
                 {
+                    if (ab!=AbState.None) ab=AbState.Finished;
                     if (!disabling) disablingStarted = Time.realtimeSinceStartupAsDouble;
                     disabling = true;
                     mirror.enabled = false;
@@ -370,8 +496,9 @@ public sealed partial class Zu7TouchPreview : MonoBehaviour
                 }
                 if (reply=="DONE")
                 {
+                    if (ab!=AbState.None) ab=AbState.Finished;
                     controllerDone=true;
-                    pathResult="已到位 · 已核实关闭使能 · F12 返回仿真";
+                    pathResult=(trialOnly ? "B 已完成 · 已请求恢复 NLF" : "已到位")+" · 已核实关闭使能 · F12 返回仿真";
                     mirror.enabled=false;
                     ReleaseHelper();
                     CloseAlignment(false);
@@ -388,10 +515,25 @@ public sealed partial class Zu7TouchPreview : MonoBehaviour
             }
             if (Time.realtimeSinceStartupAsDouble-lastAlignmentReply >= Zu7PoseReceiver.AlignmentGapMs/1000.0)
             { HandleAlignmentSocketFailure("单次执行端无响应"); return; }
-            double now=Time.realtimeSinceStartupAsDouble;
-            if (now-lastAlignmentHeartbeat>=.04)
+            if (trialOnly && ab!=AbState.None)
             {
-                SendAlignment(alignmentSubmitted ? (byte)1 : (byte)3);
+                PollExperiment();
+                if (alignmentSocket==null) return;
+            }
+            double now=Time.realtimeSinceStartupAsDouble;
+            if (now-lastAlignmentHeartbeat>=(AbRunning ? .02 : .04))
+            {
+                if (AbRunning)
+                {
+                    // Liveness only. Neither starts a group nor chooses the next one.
+                    SendExperiment(8,ab==AbState.RunA ? "A" : "B");
+                }
+                else
+                {
+                    SendAlignment(alignmentSubmitted ? (byte)1 : (byte)3);
+                    if (trialOnly && ab==AbState.ReadyA && string.IsNullOrEmpty(abDigest))
+                        SendExperiment(7,"R");
+                }
                 lastAlignmentHeartbeat=now;
             }
         }
@@ -441,13 +583,22 @@ public sealed partial class Zu7TouchPreview : MonoBehaviour
         comparison=$"六轴最大误差 {maxError:F3}° · J6 实测 {feedbackQ[5]:F2}° / 目标 {savedAngles[5]:F2}°";
     }
 
-    private void SnapshotAlignment(bool held)
+    private void SnapshotAlignment(bool held, bool programOnly=false)
     {
-        if (held || following || aligning || !armed || !rotation || !rotation.Ready ||
-            !rotation.AbsoluteMode || !hasReference || !Application.isFocused ||
+        bool ready = programOnly
+            ? trialPreview && !device.Connected && trackTip && requireAxialTip && robotBase && flange &&
+              !settingsChanged && ValidMapping() && CurrentToolMatches() && !receiver && !mirror &&
+              helper==null && alignmentSocket==null && !GetComponent<Zu7PoseReceiver>()
+            : armed && rotation && rotation.Ready && rotation.AbsoluteMode && hasReference;
+        if (held || following || aligning || !ready || !Application.isFocused ||
             trial!=null || replay.Armed || capture.Active || batch!=null)
         {
-            status="请结束记录、松键，等 C 对齐完成后按 F5";
+            if (programOnly)
+            {
+                trialPreview=false;
+                status="实验准备条件不满足，请核对模型与刀具绑定并松键";
+            }
+            else status="请结束记录、松键，等 C 对齐完成后按 F5";
             return;
         }
         var map=GetComponent<Zu7JointMapping>();
@@ -461,6 +612,12 @@ public sealed partial class Zu7TouchPreview : MonoBehaviour
             radians[i]=map.joints[i].body.jointPosition[0];
         }
         savedAngles=ControllerAngles(map.joints,radians);
+        trialOnly=programOnly;
+        trialPreview=false;
+        ab=AbState.None;
+        abReleased=false;
+        abDigest=abDescription=abReference=abReferenceTime=null;
+        abStreaming=false;
         // Keep the Touch connection for the F4 handoff. No targets during MoveJ.
         ClearTarget();
         status = "目标已冻结";
@@ -492,10 +649,50 @@ public sealed partial class Zu7TouchPreview : MonoBehaviour
     private double previousAt;
     private Quaternion previousRaw;
     private Vector3 previousPosition;
-    internal bool Isolated => followSession!=0 || savedAngles != null || guard.Fault != null;
+    internal bool Isolated => inputGuide!=null || followSession!=0 || savedAngles != null || guard.Fault != null;
+
+    private void TickInputGuide()
+    {
+        if (inputGuide==null)
+        {
+            if (!device.Connected || !Application.isFocused || !rotation || !ValidMapping() ||
+                receiver || mirror || helper!=null || alignmentSocket!=null || holdingEnabled ||
+                GetComponent<Zu7PoseReceiver>()!=null || trial!=null || following || aligning ||
+                batch!=null || replay.Armed || capture.Active || Input.GetKey(KeyCode.Space))
+            {
+                trialHint="离线按 F8 连接 Touch，结束其他操作并松键后按 G";
+                return;
+            }
+            trialHint=null;
+            ClearTarget();
+            inputGuide=new TouchInputGuide();
+        }
+        if (Input.GetKeyDown(KeyCode.Escape) || !Application.isFocused || !device.Connected)
+        {
+            Disconnect("已退出采集 · F8 重连");
+            return;
+        }
+        try
+        {
+            if (!inputGuide.Read(device,rotation,this,motionScale)) return;
+            string result=inputGuide.Save(true);
+            inputGuide=null;
+            Disconnect("采集结束 · F8 重连");
+            trialHint=result;
+        }
+        catch (Exception ex)
+        {
+            Disconnect("采集已中断 · F8 重连");
+            Debug.LogException(ex,this);
+        }
+    }
 
     private void LockPreview(string reason)
     {
+        if (alignmentSocket!=null && alignmentSubmitted && followSession==0 && !controllerDone)
+            Debug.LogWarning($"[Zu7][F5/AB][STOP] {reason} · 阶段 {ab} · 上次回复 {lastReply}");
+        trialPreview=false;
+        ab=AbState.None;
         if (followSession!=0)
         {
             Debug.LogWarning($"[Zu7][FOLLOW][STOP] #{followSequence} {reason} · 等待执行端确认下使能");
@@ -538,7 +735,11 @@ public sealed partial class Zu7TouchPreview : MonoBehaviour
                             !Input.GetKey(KeyCode.Space)))
             {
                 if (mirror) Destroy(mirror);
-                if (savedAngles != null) GetComponent<Zu7JointMapping>().SetStreamAngles(savedAngles);
+                // Unity can restore a null array as an empty one on a hot script reload.
+                var restoreMap=GetComponent<Zu7JointMapping>();
+                if (savedAngles?.Length == Zu7JointMapping.JointCount &&
+                    restoreMap && restoreMap.joints?.Length == Zu7JointMapping.JointCount)
+                    restoreMap.SetStreamAngles(savedAngles);
                 if (savedAngles != null) trailCount = 0;
                 savedAngles = null;
                 controllerDone=disabling=false;
@@ -554,7 +755,7 @@ public sealed partial class Zu7TouchPreview : MonoBehaviour
                 PollAlignment();
                 if (disabling || controllerDone || guard.Fault!=null) return;
             }
-            if (holdingEnabled && FollowKey() && !Input.GetKeyDown(KeyCode.Escape))
+            if (!trialOnly && holdingEnabled && ab==AbState.None && FollowKey() && !Input.GetKeyDown(KeyCode.Escape))
             {
                 BeginFollow(true);
                 return;
@@ -575,6 +776,28 @@ public sealed partial class Zu7TouchPreview : MonoBehaviour
                     if (guard.Fault==null) PollAlignment();
                 }
             }
+            return;
+        }
+        // Consume all hotkeys here while recording, before any real session entry.
+        if (inputGuide!=null || (trackTip && !receiver && Input.GetKeyDown(KeyCode.G)))
+        {
+            TickInputGuide();
+            return;
+        }
+        if (trialPreview)
+        {
+            if (Input.GetKeyDown(KeyCode.Escape) || !Application.isFocused || settingsChanged)
+            { trialPreview=false; return; }
+            if (!CtrlPressed && Input.GetKeyDown(KeyCode.F5) && !Input.GetKey(KeyCode.LeftAlt) &&
+                !Input.GetKey(KeyCode.RightAlt) && !Input.GetKey(KeyCode.LeftShift) && !Input.GetKey(KeyCode.RightShift))
+                SnapshotAlignment(Input.GetKey(KeyCode.Space) || Input.GetKey(KeyCode.Return),true);
+            return;
+        }
+        if (requireAxialTip && !receiver && !device.Connected && !mirror && helper==null &&
+            CtrlPressed && Input.GetKeyDown(KeyCode.F9) && !settingsChanged && Application.isFocused &&
+            !following && !aligning && trial==null && !replay.Armed && !capture.Active && batch==null)
+        {
+            trialPreview=true;
             return;
         }
         if (requireAxialTip && !receiver && FollowKey())
@@ -634,6 +857,7 @@ public sealed partial class Zu7TouchPreview : MonoBehaviour
         {
             if (!device.Connected && Input.GetKeyDown(KeyCode.F8))
             {
+                trialHint=null;
                 device.Connect(deviceName);
                 gate.Reset(Time.realtimeSinceStartupAsDouble);
             }
@@ -1035,7 +1259,7 @@ public sealed partial class Zu7TouchPreview : MonoBehaviour
             GUI.Label(new Rect(18, top+height-25, width-16, 23), "F6 录制 / 取消    F7 重算    |    " + replay.Status);
         if (trackTip)
             GUI.Label(new Rect(18, top+height-48, width-16, 23),
-                $"F10 滤波{(filterEnabled ? "开" : "关")}   |   {capture.Label}");
+                $"G 分段采笔   |   F10 滤波{(filterEnabled ? "开" : "关")}   |   {capture.Label}");
         if (trackTip)
         {
             GUI.contentColor = batch == null ? Color.white : Orange;
@@ -1076,14 +1300,23 @@ public sealed partial class Zu7TouchPreview : MonoBehaviour
             hasTarget ? Zu7TouchRotation.BaseRpy(targetRotation * Quaternion.Inverse(rotationStart)) : (Vector3?)null);
         GUI.contentColor = old;
         GUI.Label(new Rect(18, top + 137, width - 16, 22),
-            "F8 Touch   F4 实机跟随 / F5 单次 MoveJ（均上电使能）  F11 镜像  Esc 退出");
+            "F8 Touch   F4 跟随 / F5 MoveJ（均上电使能）  Ctrl+F9 无笔对照准备  F11 镜像  Esc 退出");
         GUI.matrix = saved;
     }
 
     private void OnGUI()
     {
         if (Event.current.type != EventType.Repaint) return;
+        if (inputGuide!=null) { inputGuide.Draw(); return; }
         if (followSession!=0) { DrawFollow(); return; }
+        if (trialPreview)
+        {
+            GUI.Box(new Rect(8,84,Mathf.Min(700,Screen.width-16),78),
+                "NLF 对照 · 无 Touch · 尚未启动 · Esc 取消\n"+
+                "F5 将上电使能并执行实机 MoveJ 至当前 Unity 六轴姿态，完成后原地等待\n"+
+                "仅限无刀空载、现场已核对路径与急停的实验环境");
+            return;
+        }
         if (guard.Fault != null || savedAngles != null)
         {
             if (!string.IsNullOrEmpty(lastMonitor))
@@ -1093,6 +1326,22 @@ public sealed partial class Zu7TouchPreview : MonoBehaviour
                 Marker(Camera.main, World(mm), false);
             if (guard.Fault==null && mirror && mirror.FeedbackOnly)
             {
+                if (ab!=AbState.None)
+                {
+                    string label=ab==AbState.Finished ? pathResult :
+                        AbRunning ? (ab==AbState.RunA ? "A 运行中 · NLF 开" : "B 运行中 · NLF 关")+" · "+pathResult :
+                        string.IsNullOrEmpty(abDigest) ? "对齐完成 · 正在核对轨迹" :
+                        !mirror.FreshForFollow ? "等待最新反馈" :
+                        !abReleased ? "松开按键等待就绪" :
+                        ab==AbState.ReadyA && !string.IsNullOrEmpty(abReference) ?
+                            $"A 重新开始对照  /  B 单跑无滤波组（复用 {abReferenceTime} 的 A）" :
+                        ab==AbState.ReadyA ? "对齐完成 · 单按 A 运行整组（NLF 开）" :
+                        "A 完成 · 保持使能 · 单按 B 运行整组（NLF 关）";
+                    GUI.Box(new Rect(8,84,Mathf.Min(700,Screen.width-16),78),
+                        "实机对照 · "+label+"\n"+(abDescription ?? "等待 Bridge 轨迹参数")+" · 无 Touch 输入\n"+
+                        "仅限无刀空载 · 松键继续运行 · Esc 中止 · 失焦中止 · 实机 TCP 用青色显示");
+                    return;
+                }
                 if (Camera.main && robotBase)
                     Marker(Camera.main,robotBase.TransformPoint(frozenTarget.position),true);
                 GUI.Box(new Rect(8,84,Mathf.Min(660,Screen.width-16),78),
@@ -1101,7 +1350,7 @@ public sealed partial class Zu7TouchPreview : MonoBehaviour
             }
             GUI.Box(new Rect(8,84,Mathf.Min(660,Screen.width-16),38), guard.Fault != null
                 ? "显示锁定 · " + guard.Fault + " · 确认安全并松键后 F12 返回离线"
-                : "只读镜像 · 等待或显示本机 LIVE · 禁止控制 · Esc 退出");
+                : controllerDone ? pathResult : "只读镜像 · 等待或显示本机 LIVE · 禁止控制 · Esc 退出");
             return;
         }
         Camera cam = Camera.main;
@@ -1121,10 +1370,11 @@ public sealed partial class Zu7TouchPreview : MonoBehaviour
             {
                 int depth = GUI.depth;
                 GUI.depth = -100;
-                var box = new Rect((Screen.width - 430) / 2f, Screen.height * 0.45f, 430, 48);
+                float hintWidth=Mathf.Min(644,Screen.width-16);
+                var box = new Rect((Screen.width - hintWidth) / 2f, Screen.height * 0.45f, hintWidth, 62);
                 GUI.DrawTexture(box, Texture2D.blackTexture);
                 GUI.Label(box, trialHint, new GUIStyle(GUI.skin.label)
-                    { alignment = TextAnchor.MiddleCenter, fontSize = 17 });
+                    { alignment = TextAnchor.MiddleCenter, fontSize = 16, wordWrap = true });
                 GUI.depth = depth;
             }
             return;

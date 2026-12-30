@@ -13,7 +13,7 @@ public sealed class Zu7PoseReceiver : MonoBehaviour
     private const int Port = 25077;
     // FeedbackOnly is the F5 alignment session. F4 and F11 use the normal mirror deadline.
     internal const int AlignmentGapMs = 5000;
-    private const int MirrorGapMs = 1000;
+    private const int MirrorGapMs = Zu7Guard.LiveTimeoutMs;
     private int GapMs => FeedbackOnly ? AlignmentGapMs : MirrorGapMs;
     private long TimeoutTicks => GapMs * TimeSpan.TicksPerMillisecond;
     // Sender and Unity are separate processes/clocks; never reject a packet for being

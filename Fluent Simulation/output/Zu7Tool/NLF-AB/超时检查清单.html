@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>超时检查清单 · 当前版 · JAKA Zu7</title>
+<style>
+:root{color-scheme:light;--navy:#122f45;--muted:#526b7d;--line:#dbe4e9;--teal:#046b64;--warm:#9f3807}
+*{box-sizing:border-box}body{margin:0;color:var(--navy);background:#f2f6f8;font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}main{max-width:1140px;margin:auto;padding:24px 22px 40px}
+h1,h2,p,ol{margin:0}h1{font-size:29px;line-height:1.4;margin:5px 0 9px}h2{font-size:19px}p+p{margin-top:5px}a{color:var(--teal);text-underline-offset:3px}
+.eyebrow{font-size:13px;color:var(--teal);font-weight:700;letter-spacing:.035em}
+header,section,footer{background:white;border:1px solid var(--line);border-radius:12px;overflow:hidden}header,footer{padding:20px 23px}section{margin:14px 0;scroll-margin-top:58px}
+.sub{color:var(--muted);font-size:14px}nav{display:flex;gap:21px;position:sticky;top:0;background:#f2f6f8;z-index:1;padding:13px 6px 10px;overflow:auto;white-space:nowrap;font-weight:600}nav a{text-decoration:none}nav a:hover{text-decoration:underline}
+.alert{border-left:4px solid #c7581a;background:#fff5e9;padding:11px 14px;margin:14px 0 10px;color:#633417}.alert b{color:var(--warm)}
+.head{display:flex;gap:12px;align-items:baseline;padding:14px 18px 11px}.head span{color:var(--teal);font:700 13px/1.5 Consolas,monospace}
+table{border-collapse:collapse;width:100%;font-size:14px;table-layout:fixed;text-align:left}th,td{padding:9px 15px;vertical-align:top;border-top:1px solid var(--line);overflow-wrap:anywhere}thead{background:#edf4f6;color:#345467}
+th:first-child{width:19%}th:nth-child(2){width:18%}th:last-child{width:27%}
+td:first-child{font-weight:600}td:nth-child(2){color:var(--teal);font-weight:600}td:last-child{color:var(--muted);font:13px/1.55 Consolas,"Microsoft YaHei",monospace}
+tr.focus{background:#fff5e9}tr.focus td:nth-child(2){color:var(--warm)}tbody tr:not(.focus):hover{background:#f8fbfc}
+code{font-family:Consolas,monospace;font-size:.96em;overflow-wrap:anywhere}footer{font-size:14px}footer h2{margin-bottom:7px}footer a{display:inline-block;margin-right:10px}
+@media(max-width:760px){main{padding:12px}header,footer{padding:15px}h1{font-size:23px}nav{font-size:14px;gap:14px}section{scroll-margin-top:52px}.head{padding:12px}
+table,tbody{display:block}thead{display:none}tr{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;border-top:1px solid var(--line);padding:10px 13px}td{display:block;border:0;padding:0}td:nth-child(2){text-align:right}td:nth-child(n+3){grid-column:1/-1}}
+@media print{body{background:#fff}main{padding:0}nav{display:none}header,section,footer{border:0;border-radius:0;overflow:visible}thead{display:table-header-group}.head,h2{break-after:avoid}tr,.alert{break-inside:avoid}table,td:last-child,footer,.sub{font-size:10pt}th,td{padding:4px 6px}a{color:inherit}}
+</style></head><body><main id="top">
+<header>
+<div class="eyebrow">JAKA Zu7　/　EDG · NLF 对照　/　2026-12-30　/　轨迹 7b46d081f5</div>
+<h1>超时检查清单 · 当前版</h1>
+<p><strong>实时心跳、EDG 反馈、F4 目标和 Touch 采样按 1 秒判定断流。</strong> F5 对齐仍用 5 秒。控制柜断联处理仍为 500 ms，运动发令单独检查 80 ms。下表按功能列出 48 项。</p>
+<div class="alert"><b>17:29 的 B 在第 85 个静止点发出前中止。</b> 旧版对静止和运动统一检查 80 ms。由上次发令与停止调用推算间隔约 82.5 ms。失败帧没有分项记录，无法确定耗时来源。新版在起始静止段遇长间隔会复核伺服、静止状态、起点与新反馈。实际运动中仍不补发。</div>
+<p><b>复用已完成的 A</b>　仅限已核对路径和急停的无刀空载台架。故障锁定时先确认现场状态并松键，按 F12 复位。Ctrl+F9 进入对照准备，F5 重新对齐。等待界面显示可复用的 A 时间后，单按 B 从第一个静止点开始。不会自动启动，也不会接着旧 B 继续跑。</p>
+<p class="sub">已核验 17:29 A 的 4,701 点。跨会话的日志写入方式与间隔有所不同，分析时单独注明。本次修改只通过离线回归，尚未实机验证。故障后查 <code>disabled_verified</code> 记录确认下使能。</p>
+</header>
+<nav aria-label="章节"><a href="#start">启动与对齐</a><a href="#ab">A/B 实验</a><a href="#mirror">通信与镜像</a><a href="#f4">F4 跟随</a><a href="#end">退出</a><a href="#cadence">节拍与诊断</a><a href="#refs">记录与源码</a></nav>
+<section id="start"><div class="head"><span>01</span><h2>启动与 F5 对齐</h2></div>
+<table aria-label="启动与 F5 对齐"><thead><tr><th scope="col">检查位置</th><th scope="col">时间或条件</th><th scope="col">判定与影响</th><th scope="col">文件与函数</th></tr></thead><tbody>
+<tr><td>上电、使能</td><td>各 20 s</td><td>每项 SDK 请求返回后，约每 200 ms 查询一次状态。到期仍未确认则报错。同步调用本身可能更久。</td><td>zu7.py · Arm.startup / wait_state</td></tr>
+<tr><td>等待首帧</td><td>Unity 超过 45 s</td><td>冻结 Unity 姿态后还未收到实机镜像，锁定预览。执行端提前退出也会中断。</td><td>Zu7TouchPreview.cs · SnapshotAlignment / LateUpdate</td></tr>
+<tr><td>首帧交叉核对</td><td>各次读取 &lt; 5 s</td><td>独立读取和完整状态快照分别计时。慢读最多尝试 4 轮，控制柜状态错误或结果不一致直接中断。</td><td>zu7.py · Arm.verify_snapshot / real_session</td></tr>
+<tr><td>等待控制端</td><td>60 s / 1 s</td><td>Bridge 进入接收循环后 60 s 内无客户端则退出。握手探测至提交须少于 1 s，同一地址、同一会话。</td><td>zu7.py · Bridge.run / receive</td></tr>
+<tr><td>对齐采样与保持</td><td>5 s / 1 s</td><td>采样耗时或相邻采样起点间隔达到 5 s 则中断。起点、到位及保持阶段的样本满 1 s 就丢弃，须在原 5 s 窗口内重取。发新 MoveJ 前也要求新样本。</td><td>zu7.py · Bridge.run / Motion.advance / Sample.check</td></tr>
+<tr><td>发出 MoveJ</td><td>&lt; 5 s</td><td>SDK 提交与从该轮采样开始到补读完成各有检查。提交后超时也不补发。</td><td>zu7.py · Arm.issue / Bridge.run</td></tr>
+<tr><td>关节行程</td><td>5 s + 2 × Δq / v</td><td>每段按最大关节行程 Δq（°）及速度 v（F5 为 5°/s）计算。到位后另需稳定 40 ms，末段 500 ms。</td><td>zu7.py · Motion.advance</td></tr>
+<tr><td>SDK 断联动作</td><td>500 ms，动作 2</td><td>项目调用 set_network_exception_handle(500, 2)，连接丢失时配置的动作为终止运动。本轮配置返回 0。</td><td>zu7.py · Arm.prepare<br>jkrc.pyi · set_network_exception_handle<br>jktypes.h · ProcessType</td></tr>
+</tbody></table></section>
+<section id="ab"><div class="head"><span>02</span><h2>A / B 无笔对照</h2></div>
+<table aria-label="A / B 无笔对照"><thead><tr><th scope="col">检查位置</th><th scope="col">时间或条件</th><th scope="col">判定与影响</th><th scope="col">文件与函数</th></tr></thead><tbody>
+<tr><td>实验起点</td><td>快照 &lt; 5 s</td><td>每组单独取快照、检查静止和 F5 起点、工具 0 与基座 0，并复算关节轨迹。此处仍需 Unity 心跳。</td><td>zu7.py · run_nlf_trial / Sample.check</td></tr>
+<tr><td>建立 EDG</td><td>&lt; 1 s</td><td>初始化调用返回后等待有效位姿与时间戳。后续连续读取时，距上个被接受的新帧满 1 s 即报错。重复帧不刷新计时。</td><td>zu7.py · EdgFeedback.start / current / _read</td></tr>
+<tr><td>滤波切换前</td><td>样本 &lt; 1 s</td><td>收取静止反馈约 1.5 s 后，核实控制柜状态及 TCP。阻塞查询的耗时会算入这一帧年龄。</td><td>zu7.py · run_nlf_trial</td></tr>
+<tr><td>切换后取新帧</td><td>&lt; 1 s</td><td>滤波调用和状态查询结束后，先记缓存时间戳，再等控制柜时间前进。没有新帧、时间回退或起点改变均禁止进入伺服。</td><td>zu7.py · EdgFeedback.after_filter</td></tr>
+<tr><td>伺服入口</td><td>反馈间隔 &lt; 1 s</td><td>进入伺服使用阻塞调用。首帧不计算两次发令间隔，但仍检查 EDG 读取间隔、当前样本年龄和两组起点差。</td><td>zu7.py · run_nlf_trial / EdgFeedback._read</td></tr>
+<tr class="focus"><td>发令前</td><td>80 ms / 起始静止段 1 s</td><td>运动及运动后的保持段检查发令间隔与样本年龄，任一达到 80 ms 均不发。仅开头 250 个静止点间隔达到 80 ms、未满 1 秒时可复核。须仍处于伺服、起点静止未变、心跳有效，并重新取得新帧。样本年龄仍须小于 80 ms。</td><td>zu7.py · run_nlf_trial<br>实验时序中断，不追发</td></tr>
+<tr><td>发令后</td><td>调用耗时 ≥ 80 ms</td><td>edg_servo_p 返回后再检查耗时。可能已经发出，停止流程不重发该点。与发令前拦截不同。</td><td>zu7.py · run_nlf_trial<br>实验 EDG 发令超时</td></tr>
+<tr><td>伺服状态查询</td><td>第 125 点后及静止段长间隔</td><td>同步查询 is_in_servomove。返回非 1 中止，不重新使能。每次约 16 ms 以上的慢周期记录 ab_timing。</td><td>zu7.py · run_nlf_trial</td></tr>
+<tr><td>轨迹跟踪窗口</td><td>最近 240 ms</td><td>只保留距采样开始不超过 240 ms 的已发目标。须有同一点同时满足位置 ≤4 mm、姿态 ≤1.5°、关节差 ≤5°。无目标或不匹配会停止。</td><td>zu7.py · trial_tracking</td></tr>
+<tr><td>重复 EDG 帧</td><td>先等新帧</td><td>遇重复帧不发令，约 1 ms 后重读。80 ms 判断在拿到新样本之后执行，若一直没有新帧，可能先触发心跳或 EDG 断流。</td><td>zu7.py · run_nlf_trial / EdgFeedback._read</td></tr>
+<tr><td>A 结束与等 B</td><td>交接心跳 &lt; 1 s</td><td>退出伺服和 EDG 后检查心跳。等待新按键无倒计时。晚到且有效的 A 心跳可刷新连接并重发 WAIT_B，不会启动 B。</td><td>zu7.py · Bridge.wait_for_b / receive</td></tr>
+<tr><td>新会话单跑 B</td><td>须重新对齐并按 B</td><td>只复用已完整结束的同轨迹 A。核验源 CSV、轨迹摘要、NLF、工具与基座、起点、实发点和退出记录。位置差 ≤0.3 mm、姿态差 ≤0.1°，并复核关节支路。旧 B 的点全部排除。</td><td>zu7.py · Bridge.receive / run_nlf_trial<br>Zu7TouchPreview.cs · StartEdge</td></tr>
+</tbody></table></section>
+<section id="mirror"><div class="head"><span>03</span><h2>控制心跳与 Unity 镜像</h2></div>
+<table aria-label="控制心跳与 Unity 镜像"><thead><tr><th scope="col">检查位置</th><th scope="col">时间或条件</th><th scope="col">判定与影响</th><th scope="col">文件与函数</th></tr></thead><tbody>
+<tr><td>运行许可</td><td>&lt; 1 s</td><td>Bridge 读取完队列后要求最近心跳或目标仍然新鲜。实验初始按键及运行心跳还检查包年龄、两次发送的时间差，以及上一次有效心跳的年龄。</td><td>zu7.py · Bridge.permit / receive / run_nlf_trial</td></tr>
+<tr><td>同步调用积压</td><td>1 s 至 &lt; 5 s</td><td>F5、实验准备或退出时可按发送时间核对积压的心跳，真实心跳间隔仍须小于 1 s。过期包不续许可，启动按键和运动指令不补发。</td><td>zu7.py · Bridge.receive / configuring_trial</td></tr>
+<tr><td>UDP 排队</td><td>连续 256 帧</td><td>Bridge 一次排空连续收到 256 帧仍未退出时中断。Unity 每次轮询最多处理 16 条执行端回复、每次更新最多读 64 条镜像。后两项只限处理量。</td><td>zu7.py · Bridge.drain_locked<br>Zu7TouchPreview.cs · PollAlignment<br>Zu7PoseReceiver.cs · ReceiveFrames</td></tr>
+<tr><td>执行端回复</td><td>≥ 5 s</td><td>Unity 发起对齐握手后，在 F5 和 A/B 中长时间收不到回复就按连接失败处理。下使能等待另行计时。</td><td>Zu7TouchPreview.cs · PollAlignment / HandleAlignmentSocketFailure</td></tr>
+<tr><td>镜像接收与源时间</td><td>F5 及 A/B 为 5 s<br>F4、F11 为 1 s</td><td>检查距最近接收的时间、包年龄及源时间差。源时间超前最多容忍 100 ms。有监视器时会话变化、跳号、时间不递增或达限都可锁定。Guard.Frame 的默认 1 s 在这里被显式覆盖。</td><td>Zu7PoseReceiver.cs · GapMs / Update / Accept<br>Zu7Guard.cs · Frame</td></tr>
+<tr><td>实验就绪与运行</td><td>镜像年龄 &lt; 1 s</td><td>就绪时镜像过旧不能按键启动。准备期间由 5 s 对齐镜像检查及 Bridge 心跳、EDG 时限约束。进入静止基线和运动后，Unity 另查 1 s 镜像。</td><td>Zu7TouchPreview.cs · PollExperiment<br>Zu7PoseReceiver.cs · FreshForFollow</td></tr>
+<tr><td>镜像关节速度</td><td>150°/s</td><td>按两帧实际时间差核对各轴，另留 0.0001° 数值余量。实验预规划和 EDG 实时关节速度检查为 120°/s。两者属于速度检查。</td><td>Zu7Guard.cs · Frame<br>nlf_kinematics.py · predict<br>zu7.py · run_nlf_trial</td></tr>
+</tbody></table></section>
+<section id="f4"><div class="head"><span>04</span><h2>F4 实机跟随与 Touch 输入</h2></div>
+<table aria-label="F4 实机跟随与 Touch 输入"><thead><tr><th scope="col">检查位置</th><th scope="col">时间或条件</th><th scope="col">判定与影响</th><th scope="col">文件与函数</th></tr></thead><tbody>
+<tr><td>独立启动</td><td>15 s / 10 s</td><td>独立启动的会话时间戳年龄须小于 15 s，启动后最多等 10 s 接收首帧。F5 直接交接不经过这两个入口。</td><td>zu7.py · main / follow_session</td></tr>
+<tr><td>Unity 实机反馈</td><td>45 s / 1 s</td><td>启动超过 45 s 仍无实机反馈，或输入通道就绪后 Unity 更新间隔 ≥1 s，锁定并请求退出。</td><td>Zu7CartesianFollow.cs · TickFollow</td></tr>
+<tr><td>Touch 就绪</td><td>1 s / 250 ms / 5 点</td><td>启动至少 1 s，2 mm 范围内稳定至少 250 ms 且收齐 5 点。未就绪满 10 s 超时。采样间隔达到 1 s 或倒退则重新采集，已跟随时失去就绪会中断。</td><td>TouchPositionGate.cs · Observe<br>Zu7CartesianFollow.cs · TickFollow</td></tr>
+<tr><td>笔输入连续性</td><td>0 &lt; 间隔 &lt; 1 s</td><td>按住时检查采样时间和原始位姿。连续 1 s 完全不变标记 Still，实机 F4 传入 pauseOnStill=true，单纯静止不会触发该报错。</td><td>Zu7Guard.cs · Touch / Observe<br>Zu7CartesianFollow.cs · TickFollow</td></tr>
+<tr><td>笔运动窗口</td><td>20 ms / 80–100 ms</td><td>比较相隔至少 20 ms 的原始样本以检查速度与加速度，另以 80–100 ms 窗口检查短时位移和转角。越限可中断 F4，A/B 无笔实验不走这条路径。</td><td>Zu7Guard.cs · Observe</td></tr>
+<tr><td>目标流</td><td>各项 &lt; 1 s</td><td>检查目标年龄、发送间隔、前帧年龄和最近目标新鲜度。时间回退、序号丢失也会中断。相同时间戳不续期。</td><td>zu7.py · FollowInput.accept / latest / Bridge.receive</td></tr>
+<tr><td>EDG 与跟随发令</td><td>各项 &lt; 1 s</td><td>EDG 新帧间隔、实际发令间隔、采样年龄和 SDK 发令耗时分别检查。重新握笔进入伺服前会同步读取状态与 TCP。</td><td>zu7.py · follow_session / EdgFeedback._read</td></tr>
+<tr><td>持续无响应</td><td>750 ms 后检查</td><td>指令相差至少 1 mm 且回报未离开 0.2 mm 范围，触发一次同步状态检查。查询伺服模式后距上次发令仍须 &lt;1 s。控制柜退出伺服或状态异常可中断。</td><td>zu7.py · TrackingProgress.observe / inspect_tracking</td></tr>
+</tbody></table></section>
+<section id="end"><div class="head"><span>05</span><h2>退出与确认</h2></div>
+<table aria-label="退出与确认"><thead><tr><th scope="col">检查位置</th><th scope="col">时间或条件</th><th scope="col">判定与影响</th><th scope="col">文件与函数</th></tr></thead><tbody>
+<tr><td>取消或故障</td><td>事件触发</td><td>失焦、暂停、Esc、配置变化、父进程关闭或控制柜报错可直接退出。B 故障走停止、退出伺服、尝试恢复 NLF、关闭 EDG 的路径，须分别核实返回码。</td><td>Zu7TouchPreview.cs · LockPreview / InterruptInput<br>zu7.py · run_nlf_trial / Arm.finish</td></tr>
+<tr><td>下使能确认</td><td>Bridge 15 s</td><td>disable_robot 请求返回后，每约 200 ms 复查一次，等待控制柜确认。若 SDK 阻塞，实际总耗时可能超过 15 s。</td><td>zu7.py · Arm.disable_and_verify</td></tr>
+<tr><td>Unity 收尾</td><td>超过 20 s</td><td>正常收到 DISABLING 后，Unity 改等 DONE。超时提示下使能未确认。故障退出时需看 Bridge 记录，不能仅凭界面关闭判断。</td><td>Zu7TouchPreview.cs · PollAlignment</td></tr>
+<tr><td>进程与线程</td><td>500 ms / 后台等待</td><td>Bridge 退出时最多等 UDP 监听线程 500 ms。Unity 关闭标准输入后在后台等进程退出，WaitForExit 没有固定秒数。</td><td>zu7.py · Bridge.run<br>Zu7TouchPreview.cs · ReleaseHelper</td></tr>
+</tbody></table></section>
+<section id="cadence"><div class="head"><span>06</span><h2>节拍、诊断及旁路代码</h2></div>
+<table aria-label="节拍、诊断及旁路代码"><thead><tr><th scope="col">检查位置</th><th scope="col">时间或条件</th><th scope="col">判定与影响</th><th scope="col">文件与函数</th></tr></thead><tbody>
+<tr><td>EDG 指令周期</td><td>8 ms / 125 Hz</td><td>本轮 step_num=1。SDK 文档以 step_num × 8 ms 表示运动周期。每个控制周期最多发送一个新点，落后时不集中补发。</td><td>nlf_trial.py · HZ / PERIOD<br>zu7.py · SERVO_PERIOD</td></tr>
+<tr><td>试验时间轴</td><td>1.5 s / 2 s / 3 s</td><td>伺服前约 1.5 s 接收静止反馈。轨迹内基线 250 点，每次定点保持 375 点。每组 4,701 点，标称 37.608 s，A 实测首末帧相隔 38.928 s。</td><td>zu7.py · run_nlf_trial<br>nlf_trial.py · BASELINE / HOLD / LEGS</td></tr>
+<tr><td>心跳与显示</td><td>20 / 40 ms</td><td>Unity 的 A/B 运行心跳目标间隔 20 ms，其他对齐状态 40 ms。Bridge 的 F5 采样目标间隔 40 ms，A/B、F4 镜像最多约 30 Hz。</td><td>Zu7TouchPreview.cs · PollAlignment<br>zu7.py · Bridge.run / run_nlf_trial / follow_session</td></tr>
+<tr><td>F4 输入与滤波</td><td>8 / 12 / 80 ms</td><td>Unity 普通发送间隔至少 8 ms，按键变化立即发送。输入滤波时间常数 12 ms，采样间隔达到 80 ms 时重置滤波历史。此处不会触发 A/B 的 80 ms 停机。</td><td>Zu7CartesianFollow.cs · TickFollow<br>TouchStreamFilter.cs · Push</td></tr>
+<tr><td>F4 静止与诊断</td><td>120 / 400 ms</td><td>松键等待时约每 120 ms 核对控制柜状态，XYZ 和姿态静止约 400 ms 后重置相应输入门控。松键后约 1 s 的记录窗口仅用于观察反馈。</td><td>zu7.py · follow_session / TranslationGate / TipOrientation</td></tr>
+<tr><td>慢调用记录</td><td>≥ 100 ms</td><td>一般 SDK 慢调用提示不直接触发停止，get_robot_status 另有采样记录。同步调用耗时仍可能影响其他检查。</td><td>zu7.py · Arm.call</td></tr>
+<tr><td>独立检查与模拟</td><td>1 s</td><td>菜单只读检查、单次 J6、模拟反馈采用 1 s。</td><td>zu7.py · real_session / demo / PoseFeed.current</td></tr>
+<tr><td>其他封装</td><td>60 s</td><td>jakapak 的到位等待仅用于其阻塞 move_linear 流程。A/B 通过 jkrc 的 EDG 接口执行，不经过此等待。</td><td>jaka_arm.py · _wait_in_pos / move_linear</td></tr>
+<tr><td>离线输入、回放和显示</td><td>80 / 250 ms</td><td>引导采集间隔超过 80 ms 不评分。离线 IK 目标达到 1 s 失效。滤波重置、轨迹尾迹清空、采集与回放中断也有各自的 250 ms 判断，均不控制 B 的伺服时序。</td><td>TouchInputGuide.cs · Noise<br>Zu7TouchPreview.cs · TryGetIkGoal / SampleTrail<br>TouchPoseFilter.cs · Push / Sample<br>Zu7Replay.cs</td></tr>
+</tbody></table></section>
+<footer id="refs"><h2>原始记录与源码</h2>
+<p><a href="../../../Tools/Zu7Bridge/Logs/20261230_172945_align_40204.csv">本轮实机 CSV</a><a href="../../../../JAZK%20Zu7/Logs/MoveJ-Editor.log">Unity 编辑器日志</a><a href="对照轨迹-7b46d081f5.html">本轮参考轨迹</a></p>
+<p>Bridge　<a href="../../../Tools/Zu7Bridge/nlf_reference.py">nlf_reference.py</a><a href="../../../Tools/Zu7Bridge/zu7.py">zu7.py</a><a href="../../../Tools/Zu7Bridge/nlf_trial.py">nlf_trial.py</a><a href="../../../Tools/Zu7Bridge/nlf_kinematics.py">nlf_kinematics.py</a><a href="../../../Tools/jakapak/jakapak/jaka_arm.py">jaka_arm.py</a></p>
+<p>Unity　<a href="../../../../JAZK%20Zu7/Assets/TouchPreview/Zu7TouchPreview.cs">Zu7TouchPreview.cs</a><a href="../../../../JAZK%20Zu7/Assets/Zu7PoseReceiver.cs">Zu7PoseReceiver.cs</a><a href="../../../../JAZK%20Zu7/Assets/TouchPreview/Zu7Guard.cs">Zu7Guard.cs</a><a href="../../../../JAZK%20Zu7/Assets/TouchPreview/Zu7CartesianFollow.cs">Zu7CartesianFollow.cs</a><a href="../../../../JAZK%20Zu7/Assets/TouchPreview/TouchPositionGate.cs">TouchPositionGate.cs</a><a href="../../../../JAZK%20Zu7/Assets/TouchPreview/TouchStreamFilter.cs">TouchStreamFilter.cs</a></p>
+<p>本机 SDK V2.3.4　<a href="../../../../JAKA/SDK%20V2.3.4/Windows/WINDOWS_MSVC_V142_x64/Windows/python3/jkrc.pyi">jkrc.pyi</a><a href="../../../../JAKA/SDK%20V2.3.4/Windows/WINDOWS_MSVC_V142_x64/Windows/c%26c%2B%2B/inc_of_c%2B%2B/JAKAZuRobot.h">JAKAZuRobot.h</a><a href="../../../../JAKA/SDK%20V2.3.4/Windows/WINDOWS_MSVC_V142_x64/Windows/c%26c%2B%2B/inc_of_c%2B%2B/jktypes.h">jktypes.h</a></p>
+<p class="sub">周期与断联动作可按 <code>edg_servo_p</code> 和 <code>set_network_exception_handle</code> 查阅。<a href="https://www.jaka.com/docs/documents/SDK/en/python.html">节卡官方 Python SDK 手册（联网）</a><a href="#top">回到顶部 ↑</a></p>
+</footer></main></body></html>

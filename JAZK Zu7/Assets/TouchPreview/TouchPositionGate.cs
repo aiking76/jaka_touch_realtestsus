@@ -29,7 +29,7 @@ public sealed class TouchPositionGate
         LastIntervalSeconds = hasPrevious ? now - previousAt : 0;
         LastJumpMm = hasPrevious ? Distance(x, y, z, previousX, previousY, previousZ) : 0;
         bool jumped = hasPrevious && LastJumpMm > Math.Max(1, jumpLimit);
-        bool gap = hasPrevious && (LastIntervalSeconds > 0.25 || LastIntervalSeconds < 0);
+        bool gap = hasPrevious && (LastIntervalSeconds >= Zu7Guard.LiveTimeoutSeconds || LastIntervalSeconds < 0);
         if (ready && !gap && jumped && following) return Result.Jump;
 
         // An idle discontinuity or stale acquisition must never move the knife.
